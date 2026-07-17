@@ -1,0 +1,55 @@
+{
+  "change_id": "2026-07-17-go-java-personal-identity",
+  "language": "go",
+  "audit": "personal_robot2c_readonly_state_v4",
+  "instance_source": "control-plane constant openclaw_infoflow/src/tools/personal/auth.ts = instance-id",
+  "sensitive_values_redacted": true,
+  "old_robot2c": {
+    "request_shape": {
+      "method": "GET",
+      "path": "/robot2c/auth/list",
+      "query_fields": ["instanceId"],
+      "identity_header": "Robot2c-Token",
+      "header_names": {"Authorization": true, "Content-Type": false, "Robot2c-Token": true, "Ugate-Token": false},
+      "query_values_redacted": true
+    },
+    "http_request_count": 2,
+    "http_status": "absent_from_sdk_error",
+    "platform_code": "52001",
+    "platform_message": "evidence_unavailable_in_persisted_error",
+    "request_id_present": true,
+    "response_envelope": "evidence_unavailable: failure evidence retained only closed diagnostics",
+    "classification": "old_token_invalid_or_unusable",
+    "old_token_active": false,
+    "permission_denied": "not_distinguishable_from_invalid_token"
+  },
+  "ugate_only": {
+    "request_shape": {
+      "method": "GET",
+      "path": "/robot2c/auth/list",
+      "query_fields": ["instanceId"],
+      "identity_header": "Ugate-Token",
+      "header_names": {"Authorization": true, "Content-Type": false, "Robot2c-Token": false, "Ugate-Token": true},
+      "query_values_redacted": true
+    },
+    "http_request_count": 2,
+    "http_status": "2xx_success_not_exposed_by_public_result",
+    "platform_code": "0",
+    "platform_message": "success",
+    "request_id_present": false,
+    "response_envelope": {
+      "response_keys": ["code", "data"],
+      "data_keys": ["code", "msg", "data", "logId"],
+      "nested_data_keys": ["hasMore", "items", "nextPageToken"],
+      "token_values_redacted": true
+    },
+    "authorization_record_count": 0,
+    "active_record_present": false,
+    "status_values_present": false,
+    "permissions_field_present": false
+  },
+  "interval_after_old_request_ms": 500,
+  "residual_process_check": "passed_none_found",
+  "online_mutations": 0,
+  "safe_to_continue_java": "local_only; UGate scope currently has no records for instance-id, old Robot2C token is unusable"
+}

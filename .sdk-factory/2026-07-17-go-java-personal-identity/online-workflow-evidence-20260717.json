@@ -1,0 +1,66 @@
+{
+  "change_id": "2026-07-17-go-java-personal-identity",
+  "language": "go",
+  "case_id": "robot2c.personal_message.workflow",
+  "status": "blocked",
+  "classification": "authorized_no_new_event",
+  "precheck": {
+    "authorization_record_count": 0,
+    "active_record_present": false,
+    "permissions_field_present": false,
+    "sensitive_values_redacted": true
+  },
+  "grant_request_shape": {
+    "method": "POST",
+    "path": "/robot2c/auth/grant",
+    "header_names": {
+      "Content-Type": "present",
+      "Authorization": "present (app access token; value redacted)",
+      "Ugate-Token": "present (value redacted)",
+      "Robot2c-Token": "absent"
+    },
+    "body_fields": ["instanceId", "user", "permissions", "expiredDays"],
+    "body_values_redacted": true
+  },
+  "grant_response": {
+    "raw_response": "evidence_unavailable: the adapter retained only decoded data and did not persist the grant response envelope",
+    "http_status": "evidence_unavailable",
+    "envelope_keys": "evidence_unavailable",
+    "token_present": "evidence_unavailable",
+    "auth_already_granted_match": {
+      "json_path": "evidence_unavailable",
+      "value": "evidence_unavailable",
+      "detector_scope": "recursive message/msg/status/result fields; exact matching field was not retained"
+    }
+  },
+  "websocket": {
+    "endpoint_allocation_route": "POST https://infoflow-open-gateway.baidu.com/open/ws/endpoint",
+    "endpoint_url": "evidence_unavailable (one-time endpoint was never persisted)",
+    "connect": "completed",
+    "callback_registration": "completed before grant",
+    "handler_ready": ["event.auth_success"],
+    "handler_ready_count": 1,
+    "received_event_types": [],
+    "received_event_count": 0,
+    "timing_ms": {
+      "endpoint_allocate_to_connect": "evidence_unavailable",
+      "connect_to_registration": "evidence_unavailable",
+      "registration_to_grant": "evidence_unavailable",
+      "registration_settle_delay": 500
+    },
+    "recorded_attempt_exercised_500ms_settle": false
+  },
+  "workflow": {
+    "ws_callback_registration": "attempted_before_grant",
+    "grant": "single_attempt",
+    "auth_success": "not_observed; platform acknowledgement indicated already granted",
+    "latest_contacts": "not_run",
+    "create_summary": "not_run",
+    "import_summary": "not_run",
+    "revoke": "not_run; no new token/resource was obtained"
+  },
+  "control_plane_artifact": "/Users/wangyi71/works/baidu/hi/open-api-spec-go-java-sdk-bootstrap/.runs/2026-07-17-go-java-personal-identity/personal-message-workflow-20260717.json",
+  "no_retry": true,
+  "conflict_analysis": "The read-only list precheck returned zero records, while the grant acknowledgement was classified as already granted. The retained artifacts do not identify whether this is eventual consistency, instance/user scope mismatch, or a platform-side acknowledgement path; no cause is inferred. Node's grant API treats the HTTP acknowledgement as its terminal result and does not require an auth_success event for an already-authorized grant, so this workflow correctly did not wait for or reuse a stale event/token.",
+  "sensitive_values_redacted": true
+}

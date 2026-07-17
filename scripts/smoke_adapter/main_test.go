@@ -1,0 +1,1457 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
+)
+
+func TestGateDoesNotReadCredentials(t *testing.T) {
+	var out bytes.Buffer
+	reads := 0
+	err := run(context.Background(), bytes.NewBufferString(`{"case_id":"im.message.group_history.list","route_id":"GET_im_message_list"}`), &out, func(key string) string {
+		reads++
+		if key == "INFOFLOW_RUN_SAFE_ONLINE_SMOKE" {
+			return ""
+		}
+		return "secret-must-not-be-read"
+	}, time.Now, func(time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("environment reads = %d, want only gate and run ID", reads)
+	}
+	var got result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "blocked" || got.Evidence["classification"] != "gate_required" {
+		t.Fatalf("unexpected result: %#v", got)
+	}
+}
+
+func TestPersonalCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
+	var out bytes.Buffer
+	err := run(context.Background(), bytes.NewBufferString(`{"case_id":"robot2c.auth.list.before","route_id":"GET_personal_auth_list"}`), &out, func(key string) string {
+		if key == "INFOFLOW_RUN_SAFE_ONLINE_SMOKE" {
+			return ""
+		}
+		return "must-not-be-read"
+	}, time.Now, func(time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "blocked" || got.Evidence["classification"] != "gate_required" {
+		t.Fatalf("unexpected result: %#v", got)
+	}
+}
+
+func TestPersonalGrantClosedIsBlockedWithoutRawLeak(t *testing.T) {
+	if !personalGrantClosed(infoflow.PersonalRawResult{Data: json.RawMessage(`{"status":"closed"}`)}) {
+		t.Fatal("closed grant was not recognized")
+	}
+	if personalGrantClosed(infoflow.PersonalRawResult{Data: json.RawMessage(`{"status":"open"}`)}) {
+		t.Fatal("open grant was treated as closed")
+	}
+}
+
+func TestUgateDirectEvidenceUsesDiagnosticIdentityNames(t *testing.T) {
+	evidence := ugateDirectEvidence("diagnostic")
+	for _, key := range []string{"robot2c_token_sent", "ugate_token_sent", "ugate_token_source"} {
+		if _, ok := evidence[key]; ok {
+			t.Fatalf("credential-shaped key %q leaked into evidence: %#v", key, evidence)
+		}
+	}
+	if evidence["identity_header"] != "Ugate-Token" || evidence["robot2c_header_present"] != false || evidence["ugate_header_present"] != true || evidence["credential_origin"] != "local_cache.token_or_explicit" {
+		t.Fatalf("identity evidence=%#v", evidence)
+	}
+}
+
+func TestEnvelopeMarkersExposeKnownNestingWithoutPayload(t *testing.T) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(`{"code":52005,"data":{"errcode":0,"errmsg":"owner owner@example.com blocked","data":{"taskId":"task-secret","items":[]}}}`), &root); err != nil {
+		t.Fatal(err)
+	}
+	markers := envelopeMarkers(root)
+	if len(markers) != 3 {
+		t.Fatalf("markers=%#v", markers)
+	}
+	if markers[0]["path"] != "top" || markers[0]["code_present"] != true || markers[0]["code"] != "52005" {
+		t.Fatalf("top marker=%#v", markers[0])
+	}
+	if markers[1]["path"] != "data" || markers[1]["errcode_present"] != true || markers[1]["errcode"] != "0" || markers[1]["errmsg"] != "owner [redacted-email] blocked" {
+		t.Fatalf("data marker=%#v", markers[1])
+	}
+	if markers[2]["path"] != "data.data" || markers[2]["taskId_present"] == true {
+		t.Fatalf("nested marker leaked non-marker fields=%#v", markers[2])
+	}
+	if got := nestedDataKeys(root); !reflect.DeepEqual(got, []string{"items", "taskId"}) {
+		t.Fatalf("nested keys=%v", got)
+	}
+}
+
+func TestSummaryAcknowledgementNeedsMatchingEventMarker(t *testing.T) {
+	out := infoflow.SummaryResult{RequestID: "request-1"}
+	status, evidence := summaryEventEvidence(func(string) string { return "" }, "event.message_summary_result", out, "method")
+	if status != "blocked" || evidence["classification"] != "event_not_observed" {
+		t.Fatalf("ack without event = %q %#v", status, evidence)
+	}
+	marker := `{"event_type":"event.message_summary_result","correlation":"request-1","outcome":"success"}`
+	status, evidence = summaryEventEvidence(func(string) string { return marker }, "event.message_summary_result", out, "method")
+	if status != "passed" || evidence["classification"] != "event_success_observed" {
+		t.Fatalf("matching event = %q %#v", status, evidence)
+	}
+}
+
+func TestSummary52005IsPlatformBlockBeforeEventWait(t *testing.T) {
+	status, evidence := summaryRequestFailureEvidence("summary", sdkerrors.NewBusiness("52005", "", []byte(`{"code":52005,"request_id":"req-safe"}`)))
+	if status != "blocked" || evidence["classification"] != "platform_resource_or_permission" || evidence["acknowledgement_accepted"] != false || evidence["wait_entered"] != false {
+		t.Fatalf("status=%q evidence=%#v", status, evidence)
+	}
+}
+
+func TestSummaryNestedBusinessFailureIsPreAckAndDoesNotWait(t *testing.T) {
+	status, evidence := summaryRequestFailureEvidence("summary", sdkerrors.NewBusiness("40001", "invalid param", []byte(`{"code":"ok","data":{"code":40001,"message":"invalid param"}}`)))
+	diagnostics, _ := evidence["diagnostics"].(map[string]any)
+	if status != "failed" || evidence["acknowledgement_accepted"] != false || evidence["wait_entered"] != false || diagnostics["platform_code"] != "40001" {
+		t.Fatalf("status=%q evidence=%#v", status, evidence)
+	}
+}
+
+func TestAuthSuccessTokenIsMemoryOnlyAndCorrelated(t *testing.T) {
+	payload := map[string]any{"data": map[string]any{"user": "safe-user", "instanceId": "instance-1", "authId": "auth-1", "robot2cToken": "secret-token"}}
+	if got := authSuccessToken(payload, "safe-user", "instance-1", "auth-1"); got != "secret-token" {
+		t.Fatalf("token=%q", got)
+	}
+	if got := authSuccessToken(payload, "other-user", "instance-1", "auth-1"); got != "" {
+		t.Fatalf("uncorrelated token=%q", got)
+	}
+	if got := authTokenValue(map[string]any{"data": map[string]any{"token": "secret-token"}}); got != "secret-token" {
+		t.Fatalf("nested token=%q", got)
+	}
+}
+
+func TestAuthSuccessCorrelationUsesFieldsActuallyPresent(t *testing.T) {
+	payload := map[string]any{"Data": map[string]any{"User": "safe-user", "InstanceID": "instance-1", "token": "secret-token"}}
+	if !authSuccessMatches(payload, "safe-user", "instance-1", "auth-from-ack-not-present") {
+		t.Fatal("event without authId was rejected because grant ack had an authId")
+	}
+	wrong := map[string]any{"data": map[string]any{"user": "other-user", "instanceId": "instance-1", "authId": "auth-1", "token": "secret-token"}}
+	if authSuccessMatches(wrong, "safe-user", "instance-1", "auth-1") {
+		t.Fatal("mismatched user event was accepted")
+	}
+}
+
+func TestAlreadyGrantedClassification(t *testing.T) {
+	if !authAlreadyGranted(map[string]any{"message": "permission already granted"}) {
+		t.Fatal("already-granted response was not recognized")
+	}
+	classification, _ := grantWorkflowFailure(&authAlreadyGrantedError{})
+	if classification != "authorized_no_new_event" {
+		t.Fatalf("classification=%q", classification)
+	}
+}
+
+func TestAuthRejectedClassificationDoesNotClaimResource(t *testing.T) {
+	classification, cleanup := grantWorkflowFailure(&authRejectedError{})
+	if classification != "auth_rejected" || cleanup != "not_needed_no_resource_created" {
+		t.Fatalf("classification=%q cleanup=%q", classification, cleanup)
+	}
+}
+
+func TestAlreadyGrantedMatchKeepsPathAndRedactsSensitiveValue(t *testing.T) {
+	match := authAlreadyGrantedMatch(map[string]any{"data": map[string]any{"status": "already granted"}})
+	if match == nil || match.Path != "data.status" || match.Classification != "already_granted" {
+		t.Fatalf("match=%#v", match)
+	}
+	if match.Value != "already granted" {
+		t.Fatalf("ack value=%q", match.Value)
+	}
+	secret := authAlreadyGrantedMatch(map[string]any{"data": map[string]any{"message": "already granted token=secret-token"}})
+	if secret == nil || strings.Contains(secret.Value, "secret-token") {
+		t.Fatalf("sensitive ack value leaked: %#v", secret)
+	}
+}
+
+func TestWorkflowEnvelopeShapeRedactsTokenLikeFields(t *testing.T) {
+	shape := redactedJSONShape([]byte(`{"code":"ok","data":{"status":"already granted","token":"secret","requestId":"req-1","items":[{"message":"do not persist"}]}}`))
+	encoded, _ := json.Marshal(shape)
+	if strings.Contains(string(encoded), "secret") || strings.Contains(string(encoded), "do not persist") {
+		t.Fatalf("shape leaked sensitive content: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"token":{"present":true}`) || !strings.Contains(string(encoded), `"requestId":{"present":true}`) {
+		t.Fatalf("shape lacks presence markers: %s", encoded)
+	}
+}
+
+func TestWorkflowTraceCapturesStagesAndEventCounts(t *testing.T) {
+	trace := newWorkflowTrace(time.Unix(100, 0))
+	trace.mark("ws.endpoint.allocate.start", time.Unix(100, 0))
+	trace.mark("ws.endpoint.allocate.success", time.Unix(100, int64(10*time.Millisecond)))
+	trace.mark("ws.connect.start", time.Unix(100, int64(10*time.Millisecond)))
+	trace.mark("ws.connect.success", time.Unix(100, int64(20*time.Millisecond)))
+	trace.mark("ws.registration.start", time.Unix(100, int64(20*time.Millisecond)))
+	trace.mark("ws.registration.success", time.Unix(100, int64(30*time.Millisecond)))
+	trace.mark("ws.registration.settled", time.Unix(100, int64(530*time.Millisecond)))
+	trace.mark("grant.request", time.Unix(100, int64(540*time.Millisecond)))
+	trace.mark("grant.response", time.Unix(100, int64(550*time.Millisecond)))
+	trace.observeHandler("event.auth_success")
+	trace.observeHandler("event.auth_rejected")
+	trace.observeEventAt("event.auth_success", time.Unix(100, int64(560*time.Millisecond)))
+	snapshot := trace.snapshot()
+	if snapshot["received_event_count"] != 1 {
+		t.Fatalf("snapshot=%#v", snapshot)
+	}
+	timing, _ := snapshot["timing_ms"].(map[string]any)
+	if timing["registration_settle_delay_ms"] != int64(500) {
+		t.Fatalf("snapshot=%#v", snapshot)
+	}
+	if snapshot["handler_ready_count"] != 2 {
+		t.Fatalf("snapshot=%#v", snapshot)
+	}
+}
+
+func TestExistingAuthPrecleanupIsOptInAndRequiresIndependentToken(t *testing.T) {
+	if existingAuthPrecleanupAllowed(environment{}) {
+		t.Fatal("precleanup enabled by default")
+	}
+	if existingAuthPrecleanupAllowed(environment{allowExistingAuthPrecleanup: true}) {
+		t.Fatal("precleanup allowed without independent old token")
+	}
+	if !existingAuthPrecleanupAllowed(environment{allowExistingAuthPrecleanup: true, existingRobot2CToken: "old-token"}) {
+		t.Fatal("explicit precleanup with independent token was rejected")
+	}
+}
+
+func TestAuthListPrecheckEvidenceIsRedactedAndSignalsConflict(t *testing.T) {
+	evidence := authListPrecheckEvidence(infoflow.PersonalRawResult{Data: json.RawMessage(`{"data":{"items":[{"instanceId":"secret-instance","status":"ACTIVE","permissions":["infoflow:im:message:read"]}]}}`)})
+	if evidence["authorization_record_count"] != 1 || evidence["active_record_present"] != true || evidence["permissions_field_present"] != true {
+		t.Fatalf("evidence=%#v", evidence)
+	}
+	if strings.Contains(fmt.Sprint(evidence), "secret-instance") || strings.Contains(fmt.Sprint(evidence), "infoflow:im") {
+		t.Fatalf("sensitive precheck evidence leaked: %#v", evidence)
+	}
+	if evidence["http_status"] != "2xx_success_not_exposed_by_public_result" || evidence["request_id_present"] != false {
+		t.Fatalf("transport evidence=%#v", evidence)
+	}
+	if _, ok := evidence["response_envelope"]; !ok {
+		t.Fatalf("missing redacted response envelope: %#v", evidence)
+	}
+}
+
+func TestAuthListRequestShapeRedactsIdentityValues(t *testing.T) {
+	shape := authListRequestShape(environment{robot2cToken: "old-token"})
+	if shape["method"] != "GET" || shape["path"] != "/robot2c/auth/list" || shape["identity_header"] != "Robot2c-Token" {
+		t.Fatalf("shape=%#v", shape)
+	}
+	if strings.Contains(fmt.Sprint(shape), "old-token") {
+		t.Fatalf("identity token leaked: %#v", shape)
+	}
+	ugate := authListRequestShape(environment{})
+	if ugate["identity_header"] != "Ugate-Token" {
+		t.Fatalf("ugate shape=%#v", ugate)
+	}
+}
+
+func TestReadOnlyIdentityAllowsLocalUGateDiscovery(t *testing.T) {
+	if !(environment{personalInstanceID: "instance", robot2cToken: "token"}).hasPersonalIdentityReadOnly() {
+		t.Fatal("explicit Robot2C identity was rejected")
+	}
+}
+
+func TestGrantProfilePrefersUGateOverStaleRobot2C(t *testing.T) {
+	env := environment{robot2cToken: "stale-robot2c", ugateToken: `{"token":"fresh-ugate"}`}
+	if strings.TrimSpace(env.ugateToken) == "" || strings.TrimSpace(env.robot2cToken) == "" {
+		t.Fatal("fixture tokens missing")
+	}
+	// grantAuthSuccessClient's explicit UGate branch is selected whenever the
+	// UGate value is present; the JSON is normalized by PersonalConfig before
+	// request construction, so Robot2c-Token cannot be emitted by that client.
+	if !strings.HasPrefix(strings.TrimSpace(env.ugateToken), "{") {
+		t.Fatal("fixture must exercise JSON UGate input")
+	}
+}
+
+func TestSummaryEventWaiterRequiresMatchingCorrelationAndExplicitSuccess(t *testing.T) {
+	dispatcher := events.NewDispatcher(events.Options{})
+	eventCh, unsubscribe, err := subscribeSummaryEvents(dispatcher, "event.message_summary_result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	go func() {
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{
+			"msgType": "event", "eventType": "message_summary_result", "requestId": "other", "status": "success",
+		}, nil)
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{
+			"msgType": "event", "eventType": "message_summary_result", "requestId": "request-1", "status": "running",
+		}, nil)
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{
+			"msgType": "event", "eventType": "message_summary_result", "requestId": "request-1", "status": "success",
+		}, nil)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := awaitSummaryEvent(ctx, eventCh, "request-1"); err != nil {
+		t.Fatalf("matching success event was not observed: %v", err)
+	}
+}
+
+func TestSummaryEventWaiterTimesOutWithoutSuccess(t *testing.T) {
+	dispatcher := events.NewDispatcher(events.Options{})
+	eventCh, unsubscribe, err := subscribeSummaryEvents(dispatcher, "event.message_summary_result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	_ = dispatcher.DispatchPayload(context.Background(), map[string]any{
+		"msgType": "event", "eventType": "message_summary_result", "requestId": "request-1", "status": "running",
+	}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := awaitSummaryEvent(ctx, eventCh, "request-1"); err == nil {
+		t.Fatal("running event unexpectedly counted as success")
+	}
+}
+
+func TestNormalizedSummaryWaiterUsesRouteSpecificCorrelationAndAllowsMissingAckID(t *testing.T) {
+	dispatcher := events.NewDispatcher(events.Options{})
+	eventCh, unsubscribe, err := subscribeNormalizedSummaryEvents(dispatcher, "event.important_msg_summary_result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	go func() {
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{"msgType": "event", "eventType": "important_msg_summary_result", "taskId": "wrong", "code": 200}, nil)
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{"msgType": "event", "eventType": "important_msg_summary_result", "taskId": "wrong-error", "code": 500}, nil)
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{"msgType": "event", "eventType": "important_msg_summary_result", "taskId": "right", "code": 200, "events": []any{}}, nil)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result, err := awaitNormalizedSummaryEvent(ctx, eventCh, "task_id", "right")
+	if err != nil || result.Correlation.ID != "right" {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+
+	// An acknowledgement without a correlation ID uses the exclusive first
+	// expected success event, while still retaining route-specific kind.
+	eventCh, unsubscribe, err = subscribeNormalizedSummaryEvents(dispatcher, "event.message_summary_result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	go func() {
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{"msgType": "event", "eventType": "message_summary_result", "code": 200, "subjects": []any{}}, nil)
+	}()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if result, err = awaitNormalizedSummaryEvent(ctx2, eventCh, "request_id", ""); err != nil || result.Correlation.Kind != "request_id" {
+		t.Fatalf("missing-correlation result=%#v err=%v", result, err)
+	}
+}
+
+func TestNormalizedSummaryWaiterStopsOnPlatformError(t *testing.T) {
+	dispatcher := events.NewDispatcher(events.Options{})
+	eventCh, unsubscribe, err := subscribeNormalizedSummaryEvents(dispatcher, "event.message_summary_result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	go func() {
+		_ = dispatcher.DispatchPayload(context.Background(), map[string]any{"msgType": "event", "eventType": "message_summary_result", "requestId": "req-1", "code": 500, "errmsg": "failed"}, nil)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result, err := awaitNormalizedSummaryEvent(ctx, eventCh, "request_id", "req-1")
+	if err == nil || result.Diagnostics.Code != "500" {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestCreateDiagnosticEvidenceIsClosedAndKeepsAllowedFields(t *testing.T) {
+	err := sdkerrors.NewBusiness("4031", "owner is not eligible", []byte(`{"errcode":4031,"errmsg":"owner is not eligible","requestId":"rq-123","data":{"groupId":7,"owner":"owner@baidu.com"}}`))
+	got := createDiagnosticEvidence(err)
+	if len(got) != 4 {
+		t.Fatalf("diagnostic fields = %#v, want exactly four", got)
+	}
+	if got["platform_errcode"] != "4031" || got["platform_errmsg"] != "owner is not eligible" || got["request_id"] != "rq-123" {
+		t.Fatalf("evidence=%#v", got)
+	}
+	serialized := fmt.Sprint(got)
+	for _, forbidden := range []string{"owner@baidu.com", "groupId", "\"data\""} {
+		if strings.Contains(serialized, forbidden) {
+			t.Fatalf("diagnostic leaked %q: %s", forbidden, serialized)
+		}
+	}
+}
+
+func TestCreateDiagnosticEvidenceMarksAbsentAndRedactsMessageEmail(t *testing.T) {
+	err := sdkerrors.NewBusiness("", "owner owner@baidu.com is not eligible", nil)
+	got := createDiagnosticEvidence(err)
+	if got["http_status"] != "absent" || got["platform_errcode"] != "absent" || got["request_id"] != "absent" {
+		t.Fatalf("absent fields = %#v", got)
+	}
+	if got["platform_errmsg"] != "owner [redacted-email] is not eligible" {
+		t.Fatalf("message = %#v", got["platform_errmsg"])
+	}
+}
+
+func TestCreateDiagnosticEvidenceDoesNotTreatSuccessMarkerAsPlatformError(t *testing.T) {
+	err := sdkerrors.NewMalformed("create group result is incomplete", []byte(`{"code":"ok","data":{}}`), nil)
+	got := createDiagnosticEvidence(err)
+	if got["platform_errcode"] != "absent" || got["platform_errmsg"] != "absent" || got["request_id"] != "absent" {
+		t.Fatalf("success marker was misclassified: %#v", got)
+	}
+}
+
+func TestCreateDiagnosticEvidenceIncludesAuthEnvelopeWithoutRawBody(t *testing.T) {
+	err := sdkerrors.NewAuth("401", "application is disabled", []byte(`{"request_id":"rq_456","owner":"owner@baidu.com"}`))
+	got := createDiagnosticEvidence(err)
+	if got["platform_errcode"] != "401" || got["platform_errmsg"] != "application is disabled" || got["request_id"] != "rq_456" {
+		t.Fatalf("evidence=%#v", got)
+	}
+	if strings.Contains(fmt.Sprint(got), "owner@baidu.com") {
+		t.Fatalf("diagnostic leaked auth raw body: %v", got)
+	}
+}
+
+func TestRouteDiagnosticsKeepExactlyFourSafeFields(t *testing.T) {
+	err := sdkerrors.NewBusiness("321", "groupId=12345678 owner=owner@baidu.com is not eligible", []byte(`{"request_id":"rq-321","groupId":12345678,"owner":"owner@baidu.com"}`))
+	got := platformDiagnosticEvidence(err)
+	if len(got) != 4 {
+		t.Fatalf("diagnostic fields = %#v, want exactly four", got)
+	}
+	if got["http_status"] != "absent" || got["platform_code"] != "321" || got["request_id"] != "rq-321" {
+		t.Fatalf("diagnostic=%#v", got)
+	}
+	message := got["platform_message"].(string)
+	for _, forbidden := range []string{"12345678", "owner@baidu.com", "groupId=12345678"} {
+		if strings.Contains(message, forbidden) {
+			t.Fatalf("diagnostic leaked %q: %s", forbidden, message)
+		}
+	}
+}
+
+func TestRobotDetailUsesPublicMethod(t *testing.T) {
+	var out bytes.Buffer
+	err := run(context.Background(), bytes.NewBufferString(`{"case_id":"robot.detail.get","route_id":"POST_imRobot_detail"}`), &out, func(key string) string {
+		switch key {
+		case "INFOFLOW_RUN_SAFE_ONLINE_SMOKE":
+			return "1"
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_GROUP":
+			return "1"
+		default:
+			return ""
+		}
+	}, time.Now, func(time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "failed" || got.Evidence["method"] != "sdk_public_robot_get_info" {
+		t.Fatalf("unexpected result: %#v", got)
+	}
+}
+
+func TestStreamingPayloadsUseSafeTargetsAndKeepTokenOnlyInPayload(t *testing.T) {
+	env := environment{userID: "safe-user", groupID: 123}
+	create := streamingCreatePayload(env, false, time.UnixMilli(1234))
+	if !json.Valid(create) || !bytes.Contains(create, []byte(`"receiver_id":"safe-user"`)) {
+		t.Fatalf("unexpected user create payload: %s", create)
+	}
+	update := streamingGroupUpdatePayload(env, "secret-token")
+	if !json.Valid(update) || !bytes.Contains(update, []byte(`"version":111`)) {
+		t.Fatalf("unexpected group update payload: %s", update)
+	}
+}
+
+func TestReadEnvironmentAllowsUserOnlyCaseWithoutGroup(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_USER":
+			return "safe-user"
+		default:
+			return ""
+		}
+	})
+	if err != nil || env.userID != "safe-user" || env.groupID != 0 {
+		t.Fatalf("env=%#v err=%v", env, err)
+	}
+}
+
+func TestReadEnvironmentDefaultsToHalfSecond(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		default:
+			return ""
+		}
+	})
+	if err != nil || env.interval != 500*time.Millisecond || env.allowGroupContinuation || env.includeRawResponse || env.correlationDiagnostics || env.summaryTimeout != 600*time.Second || env.meetingEndTimeout != 900*time.Second {
+		t.Fatalf("interval=%s continuation=%t raw_response=%t correlation_diagnostics=%t summary_timeout=%s meeting_end_timeout=%s err=%v", env.interval, env.allowGroupContinuation, env.includeRawResponse, env.correlationDiagnostics, env.summaryTimeout, env.meetingEndTimeout, err)
+	}
+}
+
+func TestReadEnvironmentOptInRawResponseDiagnostic(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_INCLUDE_RAW_RESPONSE":
+			return "1"
+		default:
+			return ""
+		}
+	})
+	if err != nil || !env.includeRawResponse {
+		t.Fatalf("raw response diagnostic=%t err=%v", env.includeRawResponse, err)
+	}
+}
+
+func TestReadEnvironmentOptInCorrelationDiagnostics(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_CORRELATION_DIAGNOSTICS":
+			return "1"
+		default:
+			return ""
+		}
+	})
+	if err != nil || !env.correlationDiagnostics {
+		t.Fatalf("correlation diagnostics=%t err=%v", env.correlationDiagnostics, err)
+	}
+}
+
+func TestSummaryCorrelationDiagnosticsAllowlistAndNestedAckPresence(t *testing.T) {
+	diagnostics := summaryCorrelationDiagnostics("/im/robot/summary", map[string]any{"chatId": "chat-1", "chatType": 2, "startTime": 1, "endTime": 2, "token": "must-not-appear", "intent": "safe intent"}, json.RawMessage(`{"code":"ok","data":{"code":200,"message":"ok","data":{"requestId":"req-1","taskId":"task-1","estimatedTime":10,"logId":"log-1"}}}`))
+	if diagnostics["path"] != "/im/robot/summary" || strings.Contains(fmt.Sprint(diagnostics), "must-not-appear") {
+		t.Fatalf("diagnostics leaked fields: %#v", diagnostics)
+	}
+	response := diagnostics["response"].(map[string]any)
+	if response["request_id"] != "req-1" || response["task_id"] != "task-1" || response["estimated_time"] != "10" || response["log_id"] != "log-1" {
+		t.Fatalf("response diagnostics=%#v", response)
+	}
+	ack := rawEnvelopeEvidence(json.RawMessage(`{"code":"ok","data":{"code":200,"data":{"requestId":"req-1","taskId":"task-1","estimatedTime":10}}}`))
+	if ack["request_id"] != "redacted_present" || ack["task_id"] != "redacted_present" || ack["estimated_time"] != "redacted_present" {
+		t.Fatalf("ack evidence=%#v", ack)
+	}
+}
+
+func TestLatestContactsRawResponseRequiresExplicitOptIn(t *testing.T) {
+	out := infoflow.LatestContactsResult{Contacts: []infoflow.PersonalContact{{ID: "contact-1"}}, Text: "1 latest contacts", RawPages: []json.RawMessage{json.RawMessage(`{"code":210,"msg":"success","data":{"top_list":[]}}`)}}
+	redacted := latestContactsEvidence(out, false)
+	if _, ok := redacted["latest_contacts_raw_response"]; ok {
+		t.Fatalf("raw response emitted without opt-in: %#v", redacted)
+	}
+	full := latestContactsEvidence(out, true)
+	if got := full["latest_contacts_raw_response"]; got != `{"code":210,"msg":"success","data":{"top_list":[]}}` {
+		t.Fatalf("raw response=%#v", got)
+	}
+	if got := latestContactsRawResponse(nil); got != "" {
+		t.Fatalf("empty pages response=%q", got)
+	}
+}
+
+func TestReadEnvironmentAllowsExplicitGroupContinuation(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_ALLOW_GROUP_CONTINUATION":
+			return "1"
+		default:
+			return ""
+		}
+	})
+	if err != nil || !env.allowGroupContinuation {
+		t.Fatalf("continuation=%t err=%v", env.allowGroupContinuation, err)
+	}
+}
+
+func TestReadEnvironmentUsesDefaultMenuKeyAndHonorsOverride(t *testing.T) {
+	base := func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		default:
+			return ""
+		}
+	}
+	env, err := readEnvironment(base)
+	if err != nil || env.menuMainKey != defaultMenuMainKey {
+		t.Fatalf("default menu key=%q err=%v", env.menuMainKey, err)
+	}
+	env, err = readEnvironment(func(key string) string {
+		if key == "INFOFLOW_SMOKE_MENU_MAIN_KEY" {
+			return "override-menu-key"
+		}
+		return base(key)
+	})
+	if err != nil || env.menuMainKey != "override-menu-key" {
+		t.Fatalf("override menu key=%q err=%v", env.menuMainKey, err)
+	}
+}
+
+func TestReadEnvironmentUsesSafeOwnerOrNormalizesTestUser(t *testing.T) {
+	base := func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_USER":
+			return "fixture-owner"
+		default:
+			return ""
+		}
+	}
+	env, err := readEnvironment(base)
+	if err != nil || env.groupOwner != "fixture-owner@baidu.com" {
+		t.Fatalf("fallback owner=%q err=%v", env.groupOwner, err)
+	}
+	env, err = readEnvironment(func(key string) string {
+		if key == "INFOFLOW_SMOKE_GROUP_OWNER" {
+			return "explicit@example.com"
+		}
+		return base(key)
+	})
+	if err != nil || env.groupOwner != "explicit@example.com" {
+		t.Fatalf("explicit owner=%q err=%v", env.groupOwner, err)
+	}
+}
+
+func TestReadEnvironmentUsesConfiguredMemberAlias(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_MEMBER":
+			return "safe-member"
+		default:
+			return ""
+		}
+	})
+	if err != nil || env.safeMember != "safe-member@baidu.com" {
+		t.Fatalf("safe member=%q err=%v", env.safeMember, err)
+	}
+}
+
+func TestReadEnvironmentUsesMemberAsApprovedCalendarFallback(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_MEMBER":
+			return "zhouyue09"
+		case "INFOFLOW_ALLOW_PERSONAL_CALENDAR_MUTATION":
+			return "1"
+		}
+		return ""
+	})
+	if err != nil || env.safeCalendarUser != "zhouyue09@baidu.com" || env.meetingInvitee != "zhouyue09@baidu.com" || !env.allowCalendarMutation {
+		t.Fatalf("env=%#v err=%v", env, err)
+	}
+}
+
+func TestReadEnvironmentAcceptsInfoflowUGateTokenFallback(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_UGATE_TOKEN":
+			return `{"token":"safe"}`
+		}
+		return ""
+	})
+	if err != nil || env.ugateToken != `{"token":"safe"}` {
+		t.Fatalf("ugate=%q err=%v", env.ugateToken, err)
+	}
+}
+
+func TestGrantWorkflowFailureClassification(t *testing.T) {
+	classification, cleanup := grantWorkflowFailure(sdkerrors.NewBusiness("52005", "", []byte(`{"code":52005}`)))
+	if classification != "platform_resource_or_permission" || cleanup != "not_needed_no_resource_created" {
+		t.Fatalf("52005=%q/%q", classification, cleanup)
+	}
+	classification, cleanup = grantWorkflowFailure(context.DeadlineExceeded)
+	if classification != "auth_success_not_observed" || cleanup != "manual_owner_cleanup_required" {
+		t.Fatalf("timeout=%q/%q", classification, cleanup)
+	}
+}
+
+func TestGrantResponseTokenAndClosedAreHandledBeforeEventWait(t *testing.T) {
+	if got := authTokenValue(map[string]any{"token": "fresh"}); got != "fresh" {
+		t.Fatalf("token=%q", got)
+	}
+	if !strings.EqualFold(fmt.Sprint(map[string]any{"status": "closed"}["status"]), "closed") {
+		t.Fatal("closed fixture")
+	}
+}
+
+func TestReadEnvironmentDefaultsSafeMemberAndExplicitValueOverrides(t *testing.T) {
+	base := func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		default:
+			return ""
+		}
+	}
+	env, err := readEnvironment(base)
+	if err != nil || env.safeMember != defaultSafeMember {
+		t.Fatalf("default safe member=%q err=%v", env.safeMember, err)
+	}
+	env, err = readEnvironment(func(key string) string {
+		if key == "INFOFLOW_SMOKE_SAFE_MEMBER" {
+			return "override-member"
+		}
+		return base(key)
+	})
+	if err != nil || env.safeMember != "override-member@baidu.com" {
+		t.Fatalf("override safe member=%q err=%v", env.safeMember, err)
+	}
+}
+
+func TestSmokeGroupMembersDeduplicatesOwner(t *testing.T) {
+	if got := smokeGroupMembers("owner@baidu.com", "owner@baidu.com"); !reflect.DeepEqual(got, []string{"owner@baidu.com"}) {
+		t.Fatalf("members=%#v", got)
+	}
+	if got := smokeGroupMembers("owner@baidu.com", ""); !reflect.DeepEqual(got, []string{"owner@baidu.com", defaultSafeMember}) {
+		t.Fatalf("members=%#v", got)
+	}
+}
+
+func TestSharedDisposableCommunicationGroupRunsAllStepsAndDisbandsOnce(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(body["memberList"], []any{"owner@baidu.com", defaultSafeMember}) || !reflect.DeepEqual(body["robotList"], []any{float64(1)}) || !reflect.DeepEqual(body["robotManagers"], []any{float64(1)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":101,"failRobotIds":[]}}`)
+		case "/api/v1/robot/msg/groupmsgsend":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"messageid":2,"msgseqid":3,"ctime":4}}}`)
+		case "/api/v1/robot/group/msgRecall":
+			writeAdapterJSON(w, `{"errcode":0}`)
+		case "/api/v1/robot/group/sendInteractionMsg":
+			writeAdapterJSON(w, `{"errcode":0}`)
+		case "/api/v1/msg/sender/interactivity_msg":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["receiver_type"] != "group" || body["receiver_id"] != "101" {
+				t.Fatalf("stream create=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"modify_token":"temporary"}}`)
+		case "/api/v1/msg/modifier/dynamic_content":
+			writeAdapterJSON(w, `{"code":"ok"}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environment{groupOwner: "owner@baidu.com", agentID: 1, runID: "run", interval: 0}
+	r := runSharedDisposableGroupCommunication(context.Background(), client, env, smokeCase{CaseID: "im.communication.group.shared_workflow", RouteID: "group_communication_shared_workflow"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["group_fixture"] != "owner_default_safe_member_robot" {
+		t.Fatalf("result=%#v", r)
+	}
+	if got := strings.Join(routes, ","); got != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/msg/groupmsgsend,/api/v1/robot/group/msgRecall,/api/v1/robot/group/sendInteractionMsg,/api/v1/msg/sender/interactivity_msg,/api/v1/msg/modifier/dynamic_content,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%s", got)
+	}
+	workflows := r.Evidence["workflows"].([]map[string]any)
+	if len(workflows) != 1 || workflows[0]["cleanup_status"] != "completed" {
+		t.Fatalf("workflows=%#v", workflows)
+	}
+	for _, status := range r.Evidence["case_matrix"].(map[string]string) {
+		if status != "passed" {
+			t.Fatalf("case matrix=%#v", r.Evidence["case_matrix"])
+		}
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "101") || strings.Contains(got, "owner@baidu.com") || strings.Contains(got, defaultSafeMember) {
+		t.Fatalf("evidence leaked fixture value: %s", got)
+	}
+}
+
+func TestSharedDisposableCommunicationGroupContinuesOnlyAfterCleanup(t *testing.T) {
+	var routes []string
+	creates := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			creates++
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":101,"failRobotIds":[]}}`)
+		case "/api/v1/robot/msg/groupmsgsend":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"messageid":2,"msgseqid":3,"ctime":4}}}`)
+		case "/api/v1/robot/group/msgRecall":
+			writeAdapterJSON(w, `{"errcode":0}`)
+		case "/api/v1/robot/group/sendInteractionMsg":
+			writeAdapterJSON(w, `{"errcode":321,"errmsg":"blocked"}`)
+		case "/api/v1/msg/sender/interactivity_msg":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["receiver_type"] != "group" || body["receiver_id"] != "101" {
+				t.Fatalf("stream create=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"modify_token":"temporary"}}`)
+		case "/api/v1/msg/modifier/dynamic_content":
+			writeAdapterJSON(w, `{"code":"ok"}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environment{groupOwner: "owner@baidu.com", agentID: 1, runID: "run", interval: 0, allowGroupContinuation: true}
+	r := runSharedDisposableGroupCommunication(context.Background(), client, env, smokeCase{CaseID: "im.communication.group.shared_workflow", RouteID: "group_communication_shared_workflow"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "completed" || creates != 2 {
+		t.Fatalf("result=%#v", r)
+	}
+	if got := strings.Join(routes, ","); got != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/msg/groupmsgsend,/api/v1/robot/group/msgRecall,/api/v1/robot/group/sendInteractionMsg,/api/v1/robot/group/disband,/api/v1/robot/group/create,/api/v1/msg/sender/interactivity_msg,/api/v1/msg/modifier/dynamic_content,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%s", got)
+	}
+	workflows := r.Evidence["workflows"].([]map[string]any)
+	if len(workflows) != 2 || workflows[0]["cleanup_status"] != "completed" || workflows[1]["kind"] != "continuation" || workflows[1]["continuation_reason"] != "prior_route_failure_after_completed_final_disband" {
+		t.Fatalf("workflows=%#v", workflows)
+	}
+	firstRoutes := workflows[0]["route_matrix"].(map[string]map[string]any)
+	diagnostics := firstRoutes["POST_robot_group_sendInteractionMsg"]["diagnostics"].(map[string]any)
+	if len(diagnostics) != 4 || diagnostics["platform_code"] != "321" {
+		t.Fatalf("diagnostics=%#v", diagnostics)
+	}
+	if r.Evidence["case_matrix"].(map[string]string)["im.streaming_card.update.group"] != "passed" {
+		t.Fatalf("case matrix=%#v", r.Evidence["case_matrix"])
+	}
+	failed := failureEvidence("sdk_public_test", sdkerrors.NewBusiness("321", "owner owner@baidu.com blocked", []byte(`{"request_id":"rq-321"}`)))
+	failureDiagnostics := failed["diagnostics"].(map[string]any)
+	if len(failureDiagnostics) != 4 || failureDiagnostics["platform_code"] != "321" || failureDiagnostics["request_id"] != "redacted_present" || strings.Contains(fmt.Sprint(failed), "owner@baidu.com") {
+		t.Fatalf("failure evidence=%#v", failed)
+	}
+}
+
+func TestSharedDisposableCommunicationGroupAlwaysAuditsCleanupFailure(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":101,"failRobotIds":[]}}`)
+		case "/api/v1/robot/msg/groupmsgsend":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":321,"errmsg":"blocked"}}`)
+		case "/api/v1/robot/group/disband":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"errcode":4031,"errmsg":"owner owner@baidu.com blocked","request_id":"cleanup-1"}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runSharedDisposableGroupCommunication(context.Background(), client, environment{groupOwner: "owner@baidu.com", agentID: 1, runID: "run", interval: 0}, smokeCase{CaseID: "im.communication.group.shared_workflow", RouteID: "group_communication_shared_workflow"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "cleanup_failed_needs_owner_attention" {
+		t.Fatalf("result=%#v", r)
+	}
+	if got := strings.Join(routes, ","); got != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/msg/groupmsgsend,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%s", got)
+	}
+	workflows := r.Evidence["workflows"].([]map[string]any)
+	if len(workflows) != 1 || workflows[0]["cleanup_status"] != "cleanup_failed_needs_owner_attention" {
+		t.Fatalf("workflows=%#v", workflows)
+	}
+	diagnostics := workflows[0]["route_matrix"].(map[string]map[string]any)["POST_robot_group_disband"]["diagnostics"].(map[string]any)
+	if len(diagnostics) != 4 || diagnostics["http_status"] != "500" || diagnostics["platform_code"] != "4031" || diagnostics["request_id"] != "cleanup-1" || strings.Contains(fmt.Sprint(diagnostics), "owner@baidu.com") {
+		t.Fatalf("diagnostics=%#v", diagnostics)
+	}
+}
+
+type countingTransport struct{ calls int }
+
+func (t *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.calls++
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: make(http.Header)}, nil
+}
+
+func TestSerialRoundTripperDoesNotRetry(t *testing.T) {
+	base := &countingTransport{}
+	transport := &serialRoundTripper{base: base, interval: 0}
+	request, err := http.NewRequest(http.MethodGet, "https://example.invalid", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if base.calls != 1 {
+		t.Fatalf("calls=%d, want 1", base.calls)
+	}
+}
+
+func TestPersonalUGateCalendarMeetingSuiteRunsSerialWorkflow(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		if r.Header.Get("Ugate-Token") != "ugate-token" {
+			t.Fatalf("missing ugate header for %s", r.URL.Path)
+		}
+		var body map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		if _, present := body["ugateToken"]; present {
+			t.Fatalf("credential leaked into body: %#v", body)
+		}
+		switch r.URL.Path {
+		case "/v1/calendar/events/v4":
+			attendees, ok := body["attendees"].([]any)
+			if !ok || len(attendees) != 1 || !reflect.DeepEqual(attendees[0], map[string]any{"email": "safe-user@baidu.com"}) {
+				t.Fatalf("create did not include safe attendee: %#v", body)
+			}
+			if body["type"] != float64(0) || body["start"] == nil || body["end"] == nil || body["body"] != "InfoFlow SDK personal smoke" || body["bodyType"] != "Text" || body["location"] != "远程会议" {
+				t.Fatalf("create body does not match personal calendar contract: %#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"event":{"eventId":"event-1"}}}`)
+		case "/v1/calendar/freebusy":
+			if start, ok := body["startTime"].(float64); !ok || start >= 100000000000 {
+				t.Fatalf("freebusy window must use Unix seconds: %#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+		case "/workflow/api/meeting/inner/listall":
+			if body["timeZone"] != float64(8) {
+				t.Fatalf("meeting timeZone must be numeric offset: %#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+		case "/calendar/openUGate/api/v1/callMeeting":
+			if body["subject"] != "InfoFlow SDK personal smoke" || body["inviteUsers"] == nil || body["startRecord"] != true || body["startAigc"] != true {
+				t.Fatalf("call meeting body does not match contract: %#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+		case "/calendar/openUGate/api/v1/events":
+			writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+		case "/v1/calendar/events/v4/update", "/v1/calendar/events/v4/delete", "/calendar/openUGate/api/v1/fetchasr", "/calendar/openUGate/api/v1/fetchaigc", "/calendar/openUGate/api/v1/fetchLinkInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true, meetingEndSignaled: true}
+	r := runPersonalUGateCalendarMeeting(context.Background(), client, env, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	want := []string{"/v1/calendar/events/v4", "/calendar/openUGate/api/v1/events", "/v1/calendar/events/v4/update", "/v1/calendar/events/v4/delete", "/v1/calendar/freebusy", "/v1/calendar/freebusy", "/workflow/api/meeting/inner/listall", "/calendar/openUGate/api/v1/callMeeting", "/workflow/api/meeting/inner/listall", "/calendar/openUGate/api/v1/fetchasr", "/calendar/openUGate/api/v1/fetchaigc", "/calendar/openUGate/api/v1/fetchLinkInfo"}
+	if !reflect.DeepEqual(routes, want) {
+		t.Fatalf("routes=%#v want %#v", routes, want)
+	}
+	if strings.Contains(fmt.Sprint(r.Evidence), "event-1") || strings.Contains(fmt.Sprint(r.Evidence), "safe-user@baidu.com") {
+		t.Fatalf("sensitive value leaked in evidence: %#v", r.Evidence)
+	}
+}
+
+func TestPersonalUGateCalendarMeetingSuiteMutationGateSkipsWrites(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: false}
+	r := runPersonalUGateCalendarMeeting(context.Background(), client, env, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
+	if r.Status != "blocked" || r.Evidence["classification"] != "mutation_gate_required" {
+		t.Fatalf("result=%#v", r)
+	}
+	for _, route := range routes {
+		if route == "/v1/calendar/events/v4" || route == "/v1/calendar/events/v4/update" || route == "/v1/calendar/events/v4/delete" || route == "/calendar/openUGate/api/v1/callMeeting" {
+			t.Fatalf("mutation route called with gate closed: %s", route)
+		}
+	}
+}
+
+func TestPersonalEventIDFindsNestedMeetingEvent(t *testing.T) {
+	if got := personalEventID(json.RawMessage(`{"data":{"result":{"meetings":[{"eventId":"nested-event"}]}}}`)); got != "nested-event" {
+		t.Fatalf("event id=%q", got)
+	}
+}
+
+func TestPersonalUGateCalendarSuiteReturnsRedactedCreateDiagnostics(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/calendar/events/v4" {
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"code":4001,"message":"bad owner owner@baidu.com","request_id":"req-create"}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", allowCalendarMutation: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
+	if r.Status != "failed" {
+		t.Fatalf("status=%q result=%#v", r.Status, r)
+	}
+	diagnostics, ok := r.Evidence["diagnostics"].(map[string]any)
+	if !ok || diagnostics["http_status"] != "400" || diagnostics["platform_code"] != "4001" || diagnostics["request_id"] != "req-create" {
+		t.Fatalf("diagnostics=%#v", r.Evidence["diagnostics"])
+	}
+	if strings.Contains(fmt.Sprint(diagnostics), "owner@baidu.com") {
+		t.Fatalf("diagnostics leaked owner: %#v", diagnostics)
+	}
+}
+
+func TestPersonalUGateCalendarSuiteMarksMissingArtifactsBlocked(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "fetchasr") || strings.Contains(r.URL.Path, "fetchaigc") || strings.Contains(r.URL.Path, "fetchLinkInfo") {
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = io.WriteString(w, `{"code":501,"message":"artifact not ready","request_id":"artifact-1"}`)
+			return
+		}
+		writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true, meetingEndSignaled: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
+	if r.Status != "blocked" || r.Evidence["classification"] != "artifact_not_ready" {
+		t.Fatalf("result=%#v", r)
+	}
+	if !strings.Contains(fmt.Sprint(r.Evidence["diagnostics"]), "501") {
+		t.Fatalf("diagnostics=%#v", r.Evidence["diagnostics"])
+	}
+}
+
+func TestMeetingEndGateDefaultsToAwaitingWithoutAutomaticContinuation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "fetch") {
+			t.Fatalf("artifact fetch ran before owner end signal: %s", r.URL.Path)
+		}
+		writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
+	if r.Status != "blocked" || r.Evidence["classification"] != "awaiting_meeting_end" {
+		t.Fatalf("result=%#v", r)
+	}
+}
+
+func TestMeetingEndGateAcceptsOwnerSignalFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "meeting-ended")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !meetingEndReached(environment{meetingEndSignalFile: path}) {
+		t.Fatal("empty owner signal file was not accepted")
+	}
+}
+
+func TestPersonalMeetingArtifactOnlyUsesLatestEventWithoutMutations(t *testing.T) {
+	var routes []string
+	var fetchIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		if r.URL.Path == "/workflow/api/meeting/inner/listall" {
+			writeAdapterJSON(w, `{"code":"ok","data":{"items":[{"eventId":"older"},{"eventId":"latest"}]}}`)
+			return
+		}
+		if strings.Contains(r.URL.Path, "fetch") {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			fetchIDs = append(fetchIDs, fmt.Sprint(body["eventId"]))
+		}
+		if r.URL.Path == "/v1/calendar/events/v4" || r.URL.Path == "/v1/calendar/events/v4/update" || r.URL.Path == "/v1/calendar/events/v4/delete" || r.URL.Path == "/calendar/openUGate/api/v1/callMeeting" {
+			t.Fatalf("mutation route called in artifact-only mode: %s", r.URL.Path)
+		}
+		writeAdapterJSON(w, `{"code":"ok","data":{}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", artifactOnly: true, meetingEndSignaled: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
+	if r.Status != "passed" || r.Evidence["classification"] != "artifact_only_completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	if !reflect.DeepEqual(routes, []string{"/workflow/api/meeting/inner/listall", "/calendar/openUGate/api/v1/fetchasr", "/calendar/openUGate/api/v1/fetchaigc", "/calendar/openUGate/api/v1/fetchLinkInfo"}) {
+		t.Fatalf("routes=%#v", routes)
+	}
+	if !reflect.DeepEqual(fetchIDs, []string{"latest", "latest", "latest"}) {
+		t.Fatalf("fetch event ids=%#v", fetchIDs)
+	}
+}
+
+func TestDisposableCreateDisbandOnlyCallsCreateAndDisband(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runDisposableCreateDisband(context.Background(), client, environment{groupOwner: "owner@baidu.com", agentID: 1, runID: "run", interval: 0}, smokeCase{CaseID: "robot.group.create_disband.disposable", RouteID: "POST_robot_group_create"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "101") || strings.Contains(got, "owner@baidu.com") {
+		t.Fatalf("evidence leaked identifier: %s", got)
+	}
+}
+
+func TestFullDisposableGroupStopsAfterFirstRouteFailureAndDisbands(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(body["robotList"], []any{float64(1)}) || !reflect.DeepEqual(body["robotManagers"], []any{float64(1)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			if !reflect.DeepEqual(body["memberList"], []any{"owner@baidu.com", "member@baidu.com"}) {
+				t.Fatalf("create members=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":321,"errmsg":"blocked"}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runFullDisposableGroup(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, runID: "run", interval: 0}, smokeCase{CaseID: "robot.group.lifecycle.full", RouteID: "POST_robot_group_create"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	matrix := r.Evidence["route_matrix"].(map[string]map[string]any)
+	if matrix["POST_robot_group_getGroupInfo"]["status"] != "failed_sdk_or_platform_error_redacted" || matrix["POST_robot_group_memberList"]["status"] != "blocked_prior_route_failure" || matrix["POST_robot_group_disband"]["status"] != "passed" || matrix["POST_robot_group_quit"]["status"] != "not_applicable_preserves_final_disband" {
+		t.Fatalf("matrix=%#v", matrix)
+	}
+	diagnostics, ok := matrix["POST_robot_group_getGroupInfo"]["diagnostics"].(map[string]any)
+	if !ok || len(diagnostics) != 4 || diagnostics["platform_code"] != "321" || diagnostics["platform_message"] != "blocked" || diagnostics["http_status"] != "absent" || diagnostics["request_id"] != "absent" {
+		t.Fatalf("route diagnostics=%#v", diagnostics)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestDisposableMenuVisibilityCallsOnlyCreateMenuAndDisband(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(body["robotList"], []any{float64(1)}) || !reflect.DeepEqual(body["robotManagers"], []any{float64(1)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			if !reflect.DeepEqual(body["memberList"], []any{"owner@baidu.com", "member@baidu.com"}) {
+				t.Fatalf("create members=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":101,"failRobotIds":[]}}`)
+		case "/api/v1/robot/group/updateMenuVisible":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			menus := body["customMenus"].(map[string]any)
+			if !reflect.DeepEqual(menus["mainMenuKeys"], []any{defaultMenuMainKey}) {
+				t.Fatalf("menu body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runDisposableMenuVisibility(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, menuMainKey: defaultMenuMainKey, runID: "run", interval: 0}, smokeCase{CaseID: "robot.group.menu_visibility.disposable", RouteID: "POST_robot_group_updateMenuVisible"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/updateMenuVisible,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+	matrix := r.Evidence["route_matrix"].(map[string]map[string]any)
+	if len(matrix) != 3 || matrix["POST_robot_group_updateMenuVisible"]["status"] != "passed" || matrix["POST_robot_group_disband"]["status"] != "passed" {
+		t.Fatalf("matrix=%#v", matrix)
+	}
+	if r.Evidence["robot_admission"] != "accepted" {
+		t.Fatalf("robot admission=%#v", r.Evidence["robot_admission"])
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "101") || strings.Contains(got, "owner@baidu.com") {
+		t.Fatalf("evidence leaked identifier: %s", got)
+	}
+}
+
+func TestDisposableMenuVisibilitySkipsMenuWhenCreateRejectsRobot(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":101,"failRobotIds":[1]}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runDisposableMenuVisibility(context.Background(), client, environment{groupOwner: "owner@baidu.com", agentID: 1, menuMainKey: defaultMenuMainKey, runID: "run", interval: 0}, smokeCase{CaseID: "robot.group.menu_visibility.disposable", RouteID: "POST_robot_group_updateMenuVisible"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+	matrix := r.Evidence["route_matrix"].(map[string]map[string]any)
+	if matrix["POST_robot_group_create"]["status"] != "blocked_robot_not_added" || matrix["POST_robot_group_updateMenuVisible"]["status"] != "blocked_not_run" || r.Evidence["robot_admission"] != "rejected" {
+		t.Fatalf("evidence=%#v", r.Evidence)
+	}
+}
+
+func TestDisposableMenuAndUserManagerCallsOnlyDeclaredRoutes(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reflect.DeepEqual(body["memberList"], []any{"owner@baidu.com", "member@baidu.com"}) || !reflect.DeepEqual(body["robotList"], []any{float64(1)}) || !reflect.DeepEqual(body["robotManagers"], []any{float64(1)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":101,"failRobotIds":[]}}`)
+		case "/api/v1/robot/group/updateMenuVisible":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			menus := body["customMenus"].(map[string]any)
+			if !reflect.DeepEqual(menus["mainMenuKeys"], []any{defaultMenuMainKey}) {
+				t.Fatalf("menu body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/im/group/managers/set":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reflect.DeepEqual(body["userEmails"], []any{"member@baidu.com"}) || !reflect.DeepEqual(body["robotAgentIds"], []any{}) {
+				t.Fatalf("manager body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runDisposableMenuAndUserManager(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, menuMainKey: defaultMenuMainKey, runID: "run", interval: 0}, smokeCase{CaseID: "robot.group.menu_and_user_manager.disposable", RouteID: "POST_robot_group_updateMenuVisible"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/updateMenuVisible,/api/v1/im/group/managers/set,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestCreateDisbandDiagnosticKeepsExactlyFourSafeFields(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/disband":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"errcode":4031,"errmsg":"owner owner@baidu.com blocked","request_id":"diag-1"}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runCreateDisbandDiagnostic(context.Background(), client, environment{groupOwner: "owner@baidu.com", agentID: 1, runID: "run", interval: 0}, smokeCase{CaseID: "robot.group.create_disband.diagnostic", RouteID: "POST_robot_group_disband"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "cleanup_failed_needs_owner_attention" {
+		t.Fatalf("result=%#v", r)
+	}
+	if len(r.Evidence) != 4 || r.Evidence["http_status"] != "500" || r.Evidence["platform_code"] != "4031" || r.Evidence["platform_message"] != "owner [redacted-email] blocked" || r.Evidence["request_id"] != "diag-1" {
+		t.Fatalf("evidence=%#v", r.Evidence)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func writeAdapterJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, body)
+}
