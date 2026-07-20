@@ -22,8 +22,8 @@ Realtime Observer / OnError <--- redacted lifecycle records from every T4 layer
 ## Root runtime
 
 `Client` copies and normalizes `Config`, assembles the runtime, and exposes
-`client.IM.Message`, `client.Events`, `client.Webhook`, and
-`client.WebSocket`. Webhook receivers and WebSocket sessions created by the
+`client.Bot.IM.Message`, `client.Bot.Events`, `client.Bot.Webhook`, and
+`client.Bot.WebSocket`. Webhook receivers and WebSocket sessions created by the
 Client inherit the same dispatcher, observer/error hooks, HTTP/auth runtime,
 and redaction policy unless an advanced option explicitly replaces a seam.
 

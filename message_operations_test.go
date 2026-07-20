@@ -53,7 +53,7 @@ func TestSendUserMessageRequestShapes(t *testing.T) {
 				writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"msgkey":4}}`)
 			})
 			defer server.Close()
-			result, err := newFixtureClient(t, server, time.Now).IM.Message.SendUserMessage(context.Background(), tt.request)
+			result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.SendUserMessage(context.Background(), tt.request)
 			if err != nil || result.MessageKey != 4 {
 				t.Fatalf("result = %#v, err = %v", result, err)
 			}
@@ -84,7 +84,7 @@ func TestSendGroupMessageRequestAndEnvelope(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"data":{"messageid":4,"msgseqid":5,"ctime":6}}}`)
 	})
 	defer server.Close()
-	result, err := newFixtureClient(t, server, time.Now).IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 7, Type: "md", Body: []GroupBody{{Type: "MD", Content: "hello"}, {Type: "AT", AtUserIDs: []string{"u"}}}, Reply: &GroupReply{MessageID: "m", Preview: "p", IMID: "i"}})
+	result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 7, Type: "md", Body: []GroupBody{{Type: "MD", Content: "hello"}, {Type: "AT", AtUserIDs: []string{"u"}}}, Reply: &GroupReply{MessageID: "m", Preview: "p", IMID: "i"}})
 	if err != nil || result.MessageID != 4 || result.MessageSequenceID != 5 || result.CreatedAtMillis != 6 {
 		t.Fatalf("result = %#v, err = %v", result, err)
 	}
@@ -100,7 +100,7 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"message":"ok","data":{"hasMore":false,"items":[{"msgType":"text","msgId":"1","content":{"blocks":[{"type":"image","downloadUrl":"temporary"}]}}]}}}`)
 		})
 		defer server.Close()
-		result, err := newFixtureClient(t, server, time.Now).IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 7, StartTime: 1, EndTime: 2, PageToken: "next"})
+		result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 7, StartTime: 1, EndTime: 2, PageToken: "next"})
 		if err != nil || len(result.Items) != 1 || !strings.Contains(string(result.Items[0].Content), "downloadUrl") {
 			t.Fatalf("result = %#v, err = %v", result, err)
 		}
@@ -117,7 +117,7 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"message":"ok","data":{"items":[{"msgType":"merged-message","msgId":"8","content":{"title":"x"}}]}}}`)
 		})
 		defer server.Close()
-		items, err := newFixtureClient(t, server, time.Now).IM.Message.GetMessage(context.Background(), GetMessageRequest{FromID: "u", ReceiverID: 7, ReceiverType: 2, MessageID: 8, InnerMessageID: 9, InnerFromID: 10, InnerReceiverID: 11, InnerReceiverType: 2})
+		items, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.GetMessage(context.Background(), GetMessageRequest{FromID: "u", ReceiverID: 7, ReceiverType: 2, MessageID: 8, InnerMessageID: 9, InnerFromID: 10, InnerReceiverID: 11, InnerReceiverType: 2})
 		if err != nil || len(items) != 1 {
 			t.Fatalf("items = %#v, err = %v", items, err)
 		}
@@ -127,7 +127,7 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"data":{"hasMore":true,"pageToken":"same"}}}`)
 		})
 		defer server.Close()
-		_, err := newFixtureClient(t, server, time.Now).IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 1, StartTime: 1, EndTime: 2, PageToken: "same"})
+		_, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 1, StartTime: 1, EndTime: 2, PageToken: "same"})
 		if err == nil {
 			t.Fatal("expected non-progressing page error")
 		}
@@ -165,7 +165,7 @@ func TestMessageManagementRequestEnvelopesAndErrors(t *testing.T) {
 				writeJSON(w, http.StatusOK, tt.response)
 			})
 			defer server.Close()
-			if err := tt.call(&newFixtureClient(t, server, time.Now).IM.Message); err != nil {
+			if err := tt.call(&newFixtureClient(t, server, time.Now).Bot.IM.Message); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -175,7 +175,7 @@ func TestMessageManagementRequestEnvelopesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"errcode":40000,"errmsg":"rejected"}`)
 		})
 		defer server.Close()
-		if err := newFixtureClient(t, server, time.Now).IM.Message.RevokeUserMessage(context.Background(), RevokeUserMessageRequest{MessageKey: "m", AgentID: 1}); err == nil {
+		if err := newFixtureClient(t, server, time.Now).Bot.IM.Message.RevokeUserMessage(context.Background(), RevokeUserMessageRequest{MessageKey: "m", AgentID: 1}); err == nil {
 			t.Fatal("expected business error")
 		}
 	})
@@ -190,7 +190,7 @@ func TestVoiceInteractionAndStreamingProtocols(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"content":"words"}}`)
 		})
 		defer server.Close()
-		result, err := newFixtureClient(t, server, time.Now).IM.Message.TranscribeVoiceMessage(context.Background(), " hash ")
+		result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.TranscribeVoiceMessage(context.Background(), " hash ")
 		if err != nil || result.Content != "words" {
 			t.Fatalf("result = %#v, err = %v", result, err)
 		}
@@ -213,10 +213,10 @@ func TestVoiceInteractionAndStreamingProtocols(t *testing.T) {
 		})
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		if err := client.IM.Message.SendInteractionMessage(context.Background(), InteractionMessageRequest{Header: InteractionHeader{ToType: "group", ToID: 1}, Body: []InteractionBody{{Type: "TEXT", Content: "ok"}}}); err != nil {
+		if err := client.Bot.IM.Message.SendInteractionMessage(context.Background(), InteractionMessageRequest{Header: InteractionHeader{ToType: "group", ToID: 1}, Body: []InteractionBody{{Type: "TEXT", Content: "ok"}}}); err != nil {
 			t.Fatal(err)
 		}
-		for _, call := range []func(context.Context, json.RawMessage) (json.RawMessage, error){client.IM.Message.CreateStreamingCard, client.IM.Message.UpdateUserStreamingCard, client.IM.Message.UpdateGroupStreamingCard} {
+		for _, call := range []func(context.Context, json.RawMessage) (json.RawMessage, error){client.Bot.IM.Message.CreateStreamingCard, client.Bot.IM.Message.UpdateUserStreamingCard, client.Bot.IM.Message.UpdateGroupStreamingCard} {
 			raw, err := call(context.Background(), json.RawMessage(`{"raw":true}`))
 			if err != nil || string(raw) != `{"observed":"untyped"}` {
 				t.Fatalf("raw = %s, err = %v", raw, err)
@@ -240,41 +240,41 @@ func TestExtendedMessageValidation(t *testing.T) {
 	}
 	cases := []func() error{
 		func() error {
-			_, e := client.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "file"})
+			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "file"})
 			return e
 		},
 		func() error {
-			_, e := client.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "richtext", RichText: []RichTextNode{{Type: "a", Href: "x"}}})
+			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "richtext", RichText: []RichTextNode{{Type: "a", Href: "x"}}})
 			return e
 		},
 		func() error {
-			_, e := client.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "news", Articles: []NewsArticle{{Title: ""}}})
+			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "news", Articles: []NewsArticle{{Title: ""}}})
 			return e
 		},
 		func() error {
-			_, e := client.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 1, Type: "TEXT", ClientMessageID: -1, Body: []GroupBody{{Type: "TEXT", Content: "x"}}})
+			_, e := client.Bot.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 1, Type: "TEXT", ClientMessageID: -1, Body: []GroupBody{{Type: "TEXT", Content: "x"}}})
 			return e
 		},
 		func() error {
-			_, e := client.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 1, Type: "TEXT", Body: []GroupBody{{Type: "AT", AtUserIDs: tooManyUsers}}})
+			_, e := client.Bot.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 1, Type: "TEXT", Body: []GroupBody{{Type: "AT", AtUserIDs: tooManyUsers}}})
 			return e
 		},
 		func() error {
-			_, e := client.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 1, StartTime: 2, EndTime: 1})
+			_, e := client.Bot.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 1, StartTime: 2, EndTime: 1})
 			return e
 		},
 		func() error {
-			_, e := client.IM.Message.GetMessage(context.Background(), GetMessageRequest{FromID: "u", ReceiverID: 1, ReceiverType: 2, MessageID: 1, InnerMessageID: 1})
+			_, e := client.Bot.IM.Message.GetMessage(context.Background(), GetMessageRequest{FromID: "u", ReceiverID: 1, ReceiverType: 2, MessageID: 1, InnerMessageID: 1})
 			return e
 		},
 		func() error {
-			return client.IM.Message.AddEmoji(context.Background(), EmojiRequest{FromUID: "u", ChatType: 2, BaseMessageID: "1"})
+			return client.Bot.IM.Message.AddEmoji(context.Background(), EmojiRequest{FromUID: "u", ChatType: 2, BaseMessageID: "1"})
 		},
 		func() error {
-			return client.IM.Message.SendInteractionMessage(context.Background(), InteractionMessageRequest{Header: InteractionHeader{ToType: "group", ToID: 1}, Body: tooManyImages})
+			return client.Bot.IM.Message.SendInteractionMessage(context.Background(), InteractionMessageRequest{Header: InteractionHeader{ToType: "group", ToID: 1}, Body: tooManyImages})
 		},
 		func() error {
-			_, e := client.IM.Message.CreateStreamingCard(context.Background(), json.RawMessage(`bad`))
+			_, e := client.Bot.IM.Message.CreateStreamingCard(context.Background(), json.RawMessage(`bad`))
 			return e
 		},
 	}

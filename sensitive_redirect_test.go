@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/webhook"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 )
 
 func TestSensitiveCallbackRegistrationsRejectEveryRedirectStatus(t *testing.T) {
@@ -51,9 +51,9 @@ func TestSensitiveCallbackRegistrationsRejectEveryRedirectStatus(t *testing.T) {
 					t.Fatalf("NewClient() error = %v", err)
 				}
 				if mode == "websocket" {
-					err = client.WebSocket.Register(context.Background(), "abcdef0123456789abcdef0123456789")
+					err = client.Bot.WebSocket.Register(context.Background(), "abcdef0123456789abcdef0123456789")
 				} else {
-					_, err = client.Webhook.Register(context.Background(), webhook.Registration{
+					_, err = client.Bot.Webhook.Register(context.Background(), webhook.Registration{
 						CallbackURL: "https://callback.example.test/infoflow",
 						Token:       "sensitive-callback-token", EncodingAESKey: "sensitive-callback-aes-key",
 					})

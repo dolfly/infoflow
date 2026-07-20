@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 type captureObserver struct {

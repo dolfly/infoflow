@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/userauthorization"
 )
 
-func TestPersonalRobot2CProfileUsesAppAuthAndOneIdentityHeader(t *testing.T) {
+func TestUserRobot2CProfileUsesAppAuthAndOneIdentityHeader(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/robot2c/auth/list":
@@ -29,13 +31,13 @@ func TestPersonalRobot2CProfileUsesAppAuthAndOneIdentityHeader(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) { c.Personal = PersonalConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL} })
-	if _, err := client.Personal.Auth.List(context.Background(), PersonalAuthListRequest{}); err != nil {
+	client := newFixtureClient(t, server, nil, func(c *Config) { c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL} })
+	if _, err := client.UserAuthorization.List(context.Background(), userauthorization.ListRequest{}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestPersonalCalendarProfileDoesNotLeakAppAuth(t *testing.T) {
+func TestUserCalendarProfileDoesNotLeakAppAuth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/calendar/freebusy" {
 			t.Fatalf("path = %s", r.URL.Path)
@@ -46,13 +48,13 @@ func TestPersonalCalendarProfileDoesNotLeakAppAuth(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":0,"data":{}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) { c.Personal = PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL} })
-	if _, err := client.Personal.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
+	client := newFixtureClient(t, server, nil, func(c *Config) { c.User = UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL} })
+	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestPersonalUGateJSONInputUsesOnlyTokenField(t *testing.T) {
+func TestUserUGateJSONInputUsesOnlyTokenField(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Ugate-Token"); got != "cache-token" {
 			t.Fatalf("Ugate-Token = %q", got)
@@ -64,20 +66,20 @@ func TestPersonalUGateJSONInputUsesOnlyTokenField(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.Personal = PersonalConfig{UGateToken: `{"token":"cache-token","expires_at":"ignored"}`, CalendarBaseURL: server.URL}
+		c.User = UserConfig{UGateToken: `{"token":"cache-token","expires_at":"ignored"}`, CalendarBaseURL: server.URL}
 	})
-	if _, err := client.Personal.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
+	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestPersonalUGateJSONWithoutTokenDoesNotRequest(t *testing.T) {
+func TestUserUGateJSONWithoutTokenDoesNotRequest(t *testing.T) {
 	roundTripper := &countingRoundTripper{}
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, Personal: PersonalConfig{UGateToken: `{}`}})
+	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, User: UserConfig{UGateToken: `{}`}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Personal.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err == nil {
+	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err == nil {
 		t.Fatal("invalid JSON UGate token accepted")
 	}
 	if roundTripper.requests.Load() != 0 {
@@ -98,32 +100,32 @@ func TestSummaryCorrelationKnownDataDataPaths(t *testing.T) {
 }
 
 func TestSummaryUsesRootRawEnvelopeCorrelation(t *testing.T) {
-	result, err := summary(PersonalRawResult{Data: json.RawMessage(`{"ack":true}`), raw: json.RawMessage(`{"request_id":"root-r","data":{"task_id":"root-t"}}`)}, nil)
+	result, err := summary(UserRawResult{Data: json.RawMessage(`{"ack":true}`), raw: json.RawMessage(`{"request_id":"root-r","data":{"task_id":"root-t"}}`)}, nil)
 	if err != nil || result.RequestID != "root-r" || result.TaskID != "root-t" {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
 }
 
-func TestPersonalMeetingValidationDoesNotCallNetwork(t *testing.T) {
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}, Personal: PersonalConfig{UGateToken: "token"}})
+func TestUserMeetingValidationDoesNotCallNetwork(t *testing.T) {
+	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}, User: UserConfig{UGateToken: "token"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Personal.Meeting.CallMeeting(context.Background(), CallMeetingRequest{}); err == nil {
+	if _, err := client.User.Meeting.CallMeeting(context.Background(), CallMeetingRequest{}); err == nil {
 		t.Fatal("CallMeeting accepted invalid input")
 	}
 }
 
-func TestPersonalGrantAndRevokeRequireUserWithoutNetwork(t *testing.T) {
+func TestUserGrantAndRevokeRequireUserWithoutNetwork(t *testing.T) {
 	roundTripper := &countingRoundTripper{}
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, Personal: PersonalConfig{Robot2CToken: "robot"}})
+	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, User: UserConfig{Robot2CToken: "robot"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Personal.Auth.Grant(context.Background(), PersonalGrantRequest{InstanceID: "instance", Permissions: []string{"p"}, ExpiredDays: 1}); err == nil {
+	if _, err := client.UserAuthorization.Grant(context.Background(), userauthorization.GrantRequest{InstanceID: "instance", Permissions: []string{"p"}, ExpiredDays: 1}); err == nil {
 		t.Fatal("Grant accepted missing user")
 	}
-	if _, err := client.Personal.Auth.Revoke(context.Background(), PersonalRevokeRequest{InstanceID: "instance"}); err == nil {
+	if _, err := client.UserAuthorization.Revoke(context.Background(), userauthorization.RevokeRequest{InstanceID: "instance"}); err == nil {
 		t.Fatal("Revoke accepted missing user")
 	}
 	if roundTripper.requests.Load() != 0 {
@@ -131,7 +133,7 @@ func TestPersonalGrantAndRevokeRequireUserWithoutNetwork(t *testing.T) {
 	}
 }
 
-func TestPersonalGrantSerializesUser(t *testing.T) {
+func TestUserGrantSerializesUser(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/robot2c/auth/grant":
@@ -148,13 +150,13 @@ func TestPersonalGrantSerializesUser(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) { c.Personal = PersonalConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL} })
-	if _, err := client.Personal.Auth.Grant(context.Background(), PersonalGrantRequest{User: "safe-user", InstanceID: "instance", Permissions: []string{"scope"}, ExpiredDays: 1}); err != nil {
+	client := newFixtureClient(t, server, nil, func(c *Config) { c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL} })
+	if _, err := client.UserAuthorization.Grant(context.Background(), userauthorization.GrantRequest{User: "safe-user", InstanceID: "instance", Permissions: []string{"scope"}, ExpiredDays: 1}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestPersonalLatestContactsParsesNestedResultSetAndKeepsPaging(t *testing.T) {
+func TestUserLatestContactsParsesNestedResultSetAndKeepsPaging(t *testing.T) {
 	var timestamps []int64
 	page := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,9 +183,9 @@ func TestPersonalLatestContactsParsesNestedResultSetAndKeepsPaging(t *testing.T)
 	}))
 	defer server.Close()
 	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.Personal = PersonalConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	result, err := client.Personal.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 2})
+	result, err := client.User.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +205,7 @@ func TestPersonalLatestContactsParsesNestedResultSetAndKeepsPaging(t *testing.T)
 	}
 }
 
-func TestPersonalLatestContactsRawRequiresExplicitOptIn(t *testing.T) {
+func TestUserLatestContactsRawRequiresExplicitOptIn(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/auth/app_access_token" {
 			respondWithToken(w, 3600)
@@ -213,16 +215,16 @@ func TestPersonalLatestContactsRawRequiresExplicitOptIn(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.Personal = PersonalConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	withoutRaw, err := client.Personal.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 1})
+	withoutRaw, err := client.User.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(withoutRaw.RawPages) != 0 || len(withoutRaw.Contacts) != 1 || len(withoutRaw.Contacts[0].Raw) != 0 {
 		t.Fatalf("default raw output=%#v", withoutRaw)
 	}
-	withRaw, err := client.Personal.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 1, IncludeRaw: true})
+	withRaw, err := client.User.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 1, IncludeRaw: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +233,7 @@ func TestPersonalLatestContactsRawRequiresExplicitOptIn(t *testing.T) {
 	}
 }
 
-func TestPersonalSummaryRejectsNestedBusinessErrorBeforeAsyncWait(t *testing.T) {
+func TestUserSummaryRejectsNestedBusinessErrorBeforeAsyncWait(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/auth/app_access_token" {
 			respondWithToken(w, 3600)
@@ -245,16 +247,16 @@ func TestPersonalSummaryRejectsNestedBusinessErrorBeforeAsyncWait(t *testing.T) 
 	}))
 	defer server.Close()
 	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.Personal = PersonalConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	_, err := client.Personal.IM.Message.CreateSummary(context.Background(), CreateSummaryRequest{ChatID: "group-1", ChatType: "2", StartTime: 1000, EndTime: 2000})
+	_, err := client.User.IM.Message.CreateSummary(context.Background(), CreateSummaryRequest{ChatID: "group-1", ChatType: "2", StartTime: 1000, EndTime: 2000})
 	var business *BusinessError
 	if !errors.As(err, &business) || business.Code != "40001" || business.Message != "invalid param" || business.RequestID != "request-1" {
 		t.Fatalf("error=%T %#v", err, err)
 	}
 }
 
-func TestPersonalImportSummaryRequestShapeUsesStringTimesAndCurrentFilters(t *testing.T) {
+func TestUserImportSummaryRequestShapeUsesStringTimesAndCurrentFilters(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/auth/app_access_token" {
 			respondWithToken(w, 3600)
@@ -268,21 +270,21 @@ func TestPersonalImportSummaryRequestShapeUsesStringTimesAndCurrentFilters(t *te
 	}))
 	defer server.Close()
 	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.Personal = PersonalConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	result, err := client.Personal.IM.Message.ImportSummary(context.Background(), ImportSummaryRequest{StartQueryTime: 1000, EndQueryTime: 2000, TopicType: "1", Intent: " intent text ", UnreadType: "1"})
+	result, err := client.User.IM.Message.ImportSummary(context.Background(), ImportSummaryRequest{StartQueryTime: 1000, EndQueryTime: 2000, TopicType: "1", Intent: " intent text ", UnreadType: "1"})
 	if err != nil || result.TaskID != "task-1" {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
 }
 
-func TestPersonalSummaryRejectsUnknownChatTypeWithoutNetwork(t *testing.T) {
+func TestUserSummaryRejectsUnknownChatTypeWithoutNetwork(t *testing.T) {
 	transport := &countingRoundTripper{}
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: transport}, Personal: PersonalConfig{Robot2CToken: "robot"}})
+	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: transport}, User: UserConfig{Robot2CToken: "robot"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.Personal.IM.Message.CreateSummary(context.Background(), CreateSummaryRequest{ChatID: "group-1", ChatType: "group", StartTime: 1000, EndTime: 2000})
+	_, err = client.User.IM.Message.CreateSummary(context.Background(), CreateSummaryRequest{ChatID: "group-1", ChatType: "group", StartTime: 1000, EndTime: 2000})
 	if err == nil || transport.requests.Load() != 0 {
 		t.Fatalf("err=%v requests=%d", err, transport.requests.Load())
 	}

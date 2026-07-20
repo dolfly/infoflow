@@ -28,12 +28,12 @@ type infoFlowSmokeSender struct {
 }
 
 func (s *infoFlowSmokeSender) sendToUser(ctx context.Context, userID, message string) error {
-	_, err := s.client.IM.Message.SendToUser(ctx, userID, message)
+	_, err := s.client.Bot.IM.Message.SendToUser(ctx, userID, message)
 	return err
 }
 
 func (s *infoFlowSmokeSender) sendToGroup(ctx context.Context, groupID int64, message string) error {
-	_, err := s.client.IM.Message.SendToGroup(ctx, groupID, message)
+	_, err := s.client.Bot.IM.Message.SendToGroup(ctx, groupID, message)
 	return err
 }
 

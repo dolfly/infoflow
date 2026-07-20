@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 // State is the externally visible business-session lifecycle.

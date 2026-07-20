@@ -171,7 +171,7 @@ const file_proto_frame_proto_rawDesc = "" +
 	"\aservice\x18\x03 \x01(\x05R\aservice\x12\x16\n" +
 	"\x06method\x18\x04 \x01(\x05R\x06method\x12*\n" +
 	"\aheaders\x18\x05 \x03(\v2\x10.infoflow.HeaderR\aheaders\x12\x18\n" +
-	"\apayload\x18\x06 \x01(\fR\apayloadBJZHicode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket/framepb;framepbb\x06proto3"
+	"\apayload\x18\x06 \x01(\fR\apayloadBNZLicode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket/framepb;framepbb\x06proto3"
 
 var (
 	file_proto_frame_proto_rawDescOnce sync.Once

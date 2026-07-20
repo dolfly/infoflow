@@ -8,12 +8,12 @@ import (
 	"strconv"
 	"strings"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/webhook"
 )
 
 // WebhookService creates receivers on the Client's shared dispatcher and

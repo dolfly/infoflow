@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 )
 
 func TestFrameCanonicalGoldenAndMethodMapping(t *testing.T) {

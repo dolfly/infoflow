@@ -15,17 +15,18 @@ import (
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/userauthorization"
 )
 
 const (
-	DefaultRobot2CBaseURL          = "https://open-ruliu.baidu-int.com/open-plat/api/v1"
-	DefaultPersonalCalendarBaseURL = "https://apigo.baidu-int.com/meeting-agent/ai-meeting/openClaw"
-	DefaultPersonalMeetingBaseURL  = "https://apigo.baidu-int.com/calendar/openclaw"
+	DefaultRobot2CBaseURL      = "https://open-ruliu.baidu-int.com/open-plat/api/v1"
+	DefaultUserCalendarBaseURL = "https://apigo.baidu-int.com/meeting-agent/ai-meeting/openClaw"
+	DefaultUserMeetingBaseURL  = "https://apigo.baidu-int.com/calendar/openclaw"
 )
 
-// PersonalConfig selects identity tokens and optionally overrides documented
+// UserConfig selects identity tokens and optionally overrides documented
 // profile bases. Explicit Robot2C wins over explicit UGate for Robot2C calls.
-type PersonalConfig struct {
+type UserConfig struct {
 	Robot2CToken    string
 	UGateToken      string
 	Robot2CBaseURL  string
@@ -33,60 +34,38 @@ type PersonalConfig struct {
 	MeetingBaseURL  string
 }
 
-// PersonalService groups personal identity APIs. It never reuses the app
-// calendar/meeting services because those routes require a UGate-only profile.
-type PersonalService struct {
-	Auth     PersonalAuthService
-	IM       PersonalIMService
-	Calendar PersonalCalendarService
-	Meeting  PersonalMeetingService
-}
-type PersonalIMService struct{ Message PersonalMessageService }
+type UserIMService struct{ Message UserMessageService }
 type personalProfile struct {
 	client         *transport.Client
 	tokens         *auth.TokenManager
 	robot2c, ugate string
 	logIDs         *clientMessageIDGenerator
 }
-type PersonalAuthService struct{ profile personalProfile }
-type PersonalMessageService struct{ profile personalProfile }
-type PersonalCalendarService struct {
+type UserAuthService struct{ profile personalProfile }
+type UserMessageService struct{ profile personalProfile }
+type UserCalendarService struct {
 	profile    personalProfile
 	hubProfile personalProfile
 }
-type PersonalMeetingService struct{ profile personalProfile }
+type UserMeetingService struct{ profile personalProfile }
 
-type PersonalRawResult struct {
+type UserRawResult struct {
 	Data json.RawMessage
 	raw  json.RawMessage
 }
 
-func (r PersonalRawResult) RawJSON() json.RawMessage { return append(json.RawMessage(nil), r.raw...) }
+func (r UserRawResult) RawJSON() json.RawMessage { return append(json.RawMessage(nil), r.raw...) }
 
-type PersonalAuthListRequest struct {
-	InstanceID, Status, PageToken string
-	ST, PageSize                  int
-}
-type PersonalGrantRequest struct {
-	InstanceID  string   `json:"instanceId"`
-	User        string   `json:"user"`
-	Permissions []string `json:"permissions"`
-	ExpiredDays int      `json:"expiredDays"`
-}
-type PersonalRevokeRequest struct {
-	InstanceID string `json:"instanceId"`
-	User       string `json:"user"`
-}
 type LatestContactsRequest struct {
 	Limit, MaxPages int
 	IncludeRaw      bool
 }
-type PersonalContact struct {
+type UserContact struct {
 	ID, Type, Name string
 	Raw            json.RawMessage
 }
 type LatestContactsResult struct {
-	Contacts []PersonalContact
+	Contacts []UserContact
 	Text     string
 	RawPages []json.RawMessage
 }
@@ -139,7 +118,7 @@ func personalBase(value, fallback string) string {
 	}
 	return strings.TrimRight(strings.TrimSpace(value), "/")
 }
-func newPersonalProfile(base string, normalized runtimeConfig, tokens *auth.TokenManager, cfg PersonalConfig, logIDs *clientMessageIDGenerator) personalProfile {
+func newUserProfile(base string, normalized runtimeConfig, tokens *auth.TokenManager, cfg UserConfig, logIDs *clientMessageIDGenerator) personalProfile {
 	return personalProfile{client: transport.New(base, normalized.connectTimeout, normalized.requestTimeout, normalized.httpClient), tokens: tokens, robot2c: strings.TrimSpace(cfg.Robot2CToken), ugate: strings.TrimSpace(cfg.UGateToken), logIDs: logIDs}
 }
 func (p personalProfile) headers(robot2c bool) (http.Header, error) {
@@ -213,50 +192,50 @@ func discoverUGateToken() string {
 	}
 	return strings.TrimSpace(v.Token)
 }
-func (p personalProfile) get(ctx context.Context, route string, query url.Values, robot bool) (PersonalRawResult, error) {
+func (p personalProfile) get(ctx context.Context, route string, query url.Values, robot bool) (UserRawResult, error) {
 	h, err := p.headers(robot)
 	if err != nil {
-		return PersonalRawResult{}, err
+		return UserRawResult{}, err
 	}
 	token := ""
 	if robot {
 		token, err = p.tokens.Token(ctx)
 		if err != nil {
-			return PersonalRawResult{}, err
+			return UserRawResult{}, err
 		}
 	}
 	raw, err := p.client.GetWithHeaders(ctx, route, query, token, h)
 	if err != nil {
-		return PersonalRawResult{}, err
+		return UserRawResult{}, err
 	}
-	return decodePersonalRoute(raw, route)
+	return decodeUserRoute(raw, route)
 }
-func (p personalProfile) post(ctx context.Context, route string, body any, robot bool) (PersonalRawResult, error) {
+func (p personalProfile) post(ctx context.Context, route string, body any, robot bool) (UserRawResult, error) {
 	h, err := p.headers(robot)
 	if err != nil {
-		return PersonalRawResult{}, err
+		return UserRawResult{}, err
 	}
 	token := ""
 	if robot {
 		token, err = p.tokens.Token(ctx)
 		if err != nil {
-			return PersonalRawResult{}, err
+			return UserRawResult{}, err
 		}
 	}
 	raw, err := p.client.PostJSONWithHeaders(ctx, route, body, token, h)
 	if err != nil {
-		return PersonalRawResult{}, err
+		return UserRawResult{}, err
 	}
-	return decodePersonalRoute(raw, route)
+	return decodeUserRoute(raw, route)
 }
 
-func decodePersonalRoute(raw []byte, route string) (PersonalRawResult, error) {
-	result, err := decodePersonal(raw)
+func decodeUserRoute(raw []byte, route string) (UserRawResult, error) {
+	result, err := decodeUser(raw)
 	if err != nil {
-		return PersonalRawResult{}, err
+		return UserRawResult{}, err
 	}
 	if err := routeBusinessError(raw, route); err != nil {
-		return PersonalRawResult{}, err
+		return UserRawResult{}, err
 	}
 	return result, nil
 }
@@ -355,20 +334,20 @@ func personalRequestID(root map[string]json.RawMessage) string {
 	return ""
 }
 
-func decodePersonal(raw []byte) (PersonalRawResult, error) {
+func decodeUser(raw []byte) (UserRawResult, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &root); err != nil {
-		return PersonalRawResult{}, sdkerrors.NewMalformed("personal response is invalid", raw, err)
+		return UserRawResult{}, sdkerrors.NewMalformed("personal response is invalid", raw, err)
 	}
 	for _, key := range []string{"errcode", "code"} {
 		if code, ok := root[key]; ok {
 			var n json.Number
 			if json.Unmarshal(code, &n) == nil && n.String() != "0" && n.String() != "200" {
-				return PersonalRawResult{}, sdkerrors.NewBusiness(n.String(), string(root["errmsg"]), raw)
+				return UserRawResult{}, sdkerrors.NewBusiness(n.String(), string(root["errmsg"]), raw)
 			}
 			var s string
 			if json.Unmarshal(code, &s) == nil && s != "ok" && s != "0" && s != "200" {
-				return PersonalRawResult{}, sdkerrors.NewBusiness(s, string(root["message"]), raw)
+				return UserRawResult{}, sdkerrors.NewBusiness(s, string(root["message"]), raw)
 			}
 		}
 	}
@@ -376,9 +355,9 @@ func decodePersonal(raw []byte) (PersonalRawResult, error) {
 	if len(data) == 0 {
 		data = append(json.RawMessage(nil), raw...)
 	}
-	return PersonalRawResult{Data: append(json.RawMessage(nil), data...), raw: append(json.RawMessage(nil), raw...)}, nil
+	return UserRawResult{Data: append(json.RawMessage(nil), data...), raw: append(json.RawMessage(nil), raw...)}, nil
 }
-func (s PersonalAuthService) List(ctx context.Context, r PersonalAuthListRequest) (PersonalRawResult, error) {
+func (s UserAuthService) List(ctx context.Context, r userauthorization.ListRequest) (UserRawResult, error) {
 	q := url.Values{}
 	if r.InstanceID != "" {
 		q.Set("instanceId", r.InstanceID)
@@ -397,19 +376,19 @@ func (s PersonalAuthService) List(ctx context.Context, r PersonalAuthListRequest
 	}
 	return s.profile.get(ctx, "/robot2c/auth/list", q, true)
 }
-func (s PersonalAuthService) Grant(ctx context.Context, r PersonalGrantRequest) (PersonalRawResult, error) {
+func (s UserAuthService) Grant(ctx context.Context, r userauthorization.GrantRequest) (UserRawResult, error) {
 	if strings.TrimSpace(r.InstanceID) == "" || strings.TrimSpace(r.User) == "" || len(r.Permissions) == 0 || r.ExpiredDays <= 0 {
-		return PersonalRawResult{}, sdkerrors.NewConfig("grant", "user, instanceId, permissions, and expiredDays are required")
+		return UserRawResult{}, sdkerrors.NewConfig("grant", "user, instanceId, permissions, and expiredDays are required")
 	}
 	return s.profile.post(ctx, "/robot2c/auth/grant", r, true)
 }
-func (s PersonalAuthService) Revoke(ctx context.Context, r PersonalRevokeRequest) (PersonalRawResult, error) {
+func (s UserAuthService) Revoke(ctx context.Context, r userauthorization.RevokeRequest) (UserRawResult, error) {
 	if strings.TrimSpace(r.InstanceID) == "" || strings.TrimSpace(r.User) == "" {
-		return PersonalRawResult{}, sdkerrors.NewConfig("revoke", "user and instanceId are required")
+		return UserRawResult{}, sdkerrors.NewConfig("revoke", "user and instanceId are required")
 	}
 	return s.profile.post(ctx, "/robot2c/auth/revoke", r, true)
 }
-func (s PersonalMessageService) GetLatestContacts(ctx context.Context, r LatestContactsRequest) (LatestContactsResult, error) {
+func (s UserMessageService) GetLatestContacts(ctx context.Context, r LatestContactsRequest) (LatestContactsResult, error) {
 	if r.MaxPages <= 0 {
 		r.MaxPages = 10
 	}
@@ -442,7 +421,7 @@ func (s PersonalMessageService) GetLatestContacts(ctx context.Context, r LatestC
 					key := typ + ":" + id
 					if !seen[key] {
 						seen[key] = true
-						contact := PersonalContact{ID: id, Type: typ, Name: latestContactString(v["name"])}
+						contact := UserContact{ID: id, Type: typ, Name: latestContactString(v["name"])}
 						if r.IncludeRaw {
 							contact.Raw = append(json.RawMessage(nil), mustJSON(v)...)
 						}
@@ -567,7 +546,7 @@ func parseLatestContactsTimestamp(raw json.RawMessage) int64 {
 }
 
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
-func (s PersonalMessageService) CreateSummary(ctx context.Context, r CreateSummaryRequest) (SummaryResult, error) {
+func (s UserMessageService) CreateSummary(ctx context.Context, r CreateSummaryRequest) (SummaryResult, error) {
 	chatType, err := summaryChatType(r.ChatType)
 	if strings.TrimSpace(r.ChatID) == "" || err != nil || r.StartTime <= 0 || r.EndTime <= r.StartTime {
 		if err != nil {
@@ -578,7 +557,7 @@ func (s PersonalMessageService) CreateSummary(ctx context.Context, r CreateSumma
 	x, e := s.profile.post(ctx, "/im/robot/summary", map[string]any{"chatId": r.ChatID, "chatType": chatType, "startTime": r.StartTime, "endTime": r.EndTime}, true)
 	return summary(x, e)
 }
-func (s PersonalMessageService) ImportSummary(ctx context.Context, r ImportSummaryRequest) (SummaryResult, error) {
+func (s UserMessageService) ImportSummary(ctx context.Context, r ImportSummaryRequest) (SummaryResult, error) {
 	if r.StartQueryTime <= 0 || r.EndQueryTime <= r.StartQueryTime {
 		return SummaryResult{}, sdkerrors.NewConfig("summary", "valid millisecond window is required")
 	}
@@ -617,7 +596,7 @@ func summaryChatType(value string) (int, error) {
 		return 0, sdkerrors.NewConfig("chatType", "must be 1, 2, or 7")
 	}
 }
-func summary(x PersonalRawResult, e error) (SummaryResult, error) {
+func summary(x UserRawResult, e error) (SummaryResult, error) {
 	if e != nil {
 		return SummaryResult{}, e
 	}
@@ -675,15 +654,15 @@ func calendarValid(r CalendarRequest) error {
 	}
 	return nil
 }
-func (s PersonalCalendarService) CreateEvent(ctx context.Context, r CalendarRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) CreateEvent(ctx context.Context, r CalendarRequest) (UserRawResult, error) {
 	if r.Body == nil {
-		return PersonalRawResult{}, sdkerrors.NewConfig("event", "body is required")
+		return UserRawResult{}, sdkerrors.NewConfig("event", "body is required")
 	}
 	return s.profile.post(ctx, "/v1/calendar/events/v4", r.Body, false)
 }
-func (s PersonalCalendarService) UpdateEvent(ctx context.Context, r CalendarRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) UpdateEvent(ctx context.Context, r CalendarRequest) (UserRawResult, error) {
 	if strings.TrimSpace(r.EventID) == "" {
-		return PersonalRawResult{}, sdkerrors.NewConfig("eventId", "is required")
+		return UserRawResult{}, sdkerrors.NewConfig("eventId", "is required")
 	}
 	b := r.Body
 	if b == nil {
@@ -692,30 +671,30 @@ func (s PersonalCalendarService) UpdateEvent(ctx context.Context, r CalendarRequ
 	b["eventId"] = r.EventID
 	return s.profile.post(ctx, "/v1/calendar/events/v4/update", b, false)
 }
-func (s PersonalCalendarService) DeleteEvent(ctx context.Context, r CalendarRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) DeleteEvent(ctx context.Context, r CalendarRequest) (UserRawResult, error) {
 	if strings.TrimSpace(r.EventID) == "" {
-		return PersonalRawResult{}, sdkerrors.NewConfig("eventId", "is required")
+		return UserRawResult{}, sdkerrors.NewConfig("eventId", "is required")
 	}
 	q := url.Values{"eventId": {r.EventID}}
 	return s.profile.get(ctx, "/v1/calendar/events/v4/delete", q, false)
 }
-func (s PersonalCalendarService) GetEvent(ctx context.Context, r CalendarRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) GetEvent(ctx context.Context, r CalendarRequest) (UserRawResult, error) {
 	if strings.TrimSpace(r.EventID) == "" {
-		return PersonalRawResult{}, sdkerrors.NewConfig("eventId", "is required")
+		return UserRawResult{}, sdkerrors.NewConfig("eventId", "is required")
 	}
 	q := url.Values{"eventId": {r.EventID}}
 	return s.hubProfile.get(ctx, "/calendar/openUGate/api/v1/events", q, false)
 }
-func (s PersonalCalendarService) QueryMyMeetingDetail(ctx context.Context, r MeetingListRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) QueryMyMeetingDetail(ctx context.Context, r MeetingListRequest) (UserRawResult, error) {
 	return s.hubProfile.post(ctx, "/workflow/api/meeting/inner/listall", meetingBody(r), false)
 }
-func (s PersonalCalendarService) GetFreeBusy(ctx context.Context, r FreeBusyRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) GetFreeBusy(ctx context.Context, r FreeBusyRequest) (UserRawResult, error) {
 	if r.StartTime <= 0 || r.EndTime <= r.StartTime || len(r.Emails) == 0 {
-		return PersonalRawResult{}, sdkerrors.NewConfig("free busy", "valid time window and emails are required")
+		return UserRawResult{}, sdkerrors.NewConfig("free busy", "valid time window and emails are required")
 	}
 	return s.profile.post(ctx, "/v1/calendar/freebusy", r, false)
 }
-func (s PersonalCalendarService) QuerySchedule(ctx context.Context, r FreeBusyRequest) (PersonalRawResult, error) {
+func (s UserCalendarService) QuerySchedule(ctx context.Context, r FreeBusyRequest) (UserRawResult, error) {
 	return s.GetFreeBusy(ctx, r)
 }
 func meetingBody(r MeetingListRequest) map[string]any {
@@ -728,30 +707,30 @@ func meetingBody(r MeetingListRequest) map[string]any {
 	}
 	return map[string]any{"beginTime": r.BeginTime, "endTime": r.EndTime, "timeZone": timeZone, "pageSize": r.PageSize, "showEnd": r.ShowEnd, "showCalendar": r.ShowCalendar, "pageNumber": r.PageNumber, "filterTypes": r.FilterTypes, "filterItems": r.FilterItems}
 }
-func (s PersonalMeetingService) ListMeetings(ctx context.Context, r MeetingListRequest) (PersonalRawResult, error) {
+func (s UserMeetingService) ListMeetings(ctx context.Context, r MeetingListRequest) (UserRawResult, error) {
 	if r.BeginTime <= 0 || strings.TrimSpace(r.TimeZone) == "" || r.PageSize <= 0 || r.PageNumber <= 0 {
-		return PersonalRawResult{}, sdkerrors.NewConfig("meeting list", "beginTime, timeZone, pageSize, and pageNumber are required")
+		return UserRawResult{}, sdkerrors.NewConfig("meeting list", "beginTime, timeZone, pageSize, and pageNumber are required")
 	}
 	return s.profile.post(ctx, "/workflow/api/meeting/inner/listall", meetingBody(r), false)
 }
-func (s PersonalMeetingService) FetchASR(ctx context.Context, eventID string) (PersonalRawResult, error) {
+func (s UserMeetingService) FetchASR(ctx context.Context, eventID string) (UserRawResult, error) {
 	return s.fetch(ctx, "/calendar/openUGate/api/v1/fetchasr", eventID)
 }
-func (s PersonalMeetingService) FetchAIGC(ctx context.Context, eventID string) (PersonalRawResult, error) {
+func (s UserMeetingService) FetchAIGC(ctx context.Context, eventID string) (UserRawResult, error) {
 	return s.fetch(ctx, "/calendar/openUGate/api/v1/fetchaigc", eventID)
 }
-func (s PersonalMeetingService) FetchLinkInfo(ctx context.Context, eventID string) (PersonalRawResult, error) {
+func (s UserMeetingService) FetchLinkInfo(ctx context.Context, eventID string) (UserRawResult, error) {
 	return s.fetch(ctx, "/calendar/openUGate/api/v1/fetchLinkInfo", eventID)
 }
-func (s PersonalMeetingService) fetch(ctx context.Context, path, eventID string) (PersonalRawResult, error) {
+func (s UserMeetingService) fetch(ctx context.Context, path, eventID string) (UserRawResult, error) {
 	if strings.TrimSpace(eventID) == "" {
-		return PersonalRawResult{}, sdkerrors.NewConfig("eventId", "is required")
+		return UserRawResult{}, sdkerrors.NewConfig("eventId", "is required")
 	}
 	return s.profile.post(ctx, path, map[string]string{"eventId": eventID}, false)
 }
-func (s PersonalMeetingService) CallMeeting(ctx context.Context, r CallMeetingRequest) (PersonalRawResult, error) {
+func (s UserMeetingService) CallMeeting(ctx context.Context, r CallMeetingRequest) (UserRawResult, error) {
 	if strings.TrimSpace(r.Subject) == "" || len(r.InviteUsers) == 0 {
-		return PersonalRawResult{}, sdkerrors.NewConfig("call meeting", "subject and inviteUsers are required")
+		return UserRawResult{}, sdkerrors.NewConfig("call meeting", "subject and inviteUsers are required")
 	}
 	return s.profile.post(ctx, "/calendar/openUGate/api/v1/callMeeting", r, false)
 }

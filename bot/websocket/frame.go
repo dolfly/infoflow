@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket/framepb"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket/framepb"
 )
 
 // Frame and Header are the checked-in generated canonical protobuf bindings.

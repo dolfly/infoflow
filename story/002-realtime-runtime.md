@@ -8,7 +8,7 @@
 
 ## User outcome
 
-As an InfoFlow Go developer, I can register one handler on `client.Events` and
+As an InfoFlow Go developer, I can register one handler on `client.Bot.Events` and
 receive the same normalized event through a framework-neutral Webhook receiver
 or a reconnecting WebSocket Session, without building auth, encryption, Frame,
 ACK, heartbeat, or reconnect machinery myself.

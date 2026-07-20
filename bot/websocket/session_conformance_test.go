@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 func boolPointer(value bool) *bool                       { return &value }

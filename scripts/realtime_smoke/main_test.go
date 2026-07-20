@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 )
 
 type fakeRunner struct {
@@ -244,7 +244,7 @@ func TestWebSocketBusinessLatchIgnoresLifecycleWildcardAndAcceptsData(t *testing
 		t.Fatalf("newWebSocketRunner() error = %v", err)
 	}
 	for _, route := range []string{"connected", "disconnected", "heartbeat", "error", "response"} {
-		if err := runner.client.Events.Dispatch(
+		if err := runner.client.Bot.Events.Dispatch(
 			context.Background(), route, events.NewEvent(route, nil, nil),
 		); err != nil {
 			t.Fatalf("Dispatch(%q) error = %v", route, err)
@@ -254,7 +254,7 @@ func TestWebSocketBusinessLatchIgnoresLifecycleWildcardAndAcceptsData(t *testing
 		t.Fatalf("lifecycle wildcard advanced business latch to %d", got)
 	}
 
-	if err := runner.client.Events.DispatchPayload(
+	if err := runner.client.Bot.Events.DispatchPayload(
 		context.Background(), map[string]any{"MsgType": "text"}, []byte(`{"MsgType":"text"}`),
 	); err != nil {
 		t.Fatalf("DispatchPayload(DATA) error = %v", err)

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 func TestWebSocketModeRegistrarUsesDedicatedEnvelopeAndRouteHeaders(t *testing.T) {
@@ -57,7 +57,7 @@ func TestWebSocketModeRegistrarUsesDedicatedEnvelopeAndRouteHeaders(t *testing.T
 	defer server.Close()
 	client := newFixtureClient(t, server, time.Now)
 	for range responses {
-		if err := client.WebSocket.Register(context.Background(), callbackToken); err != nil {
+		if err := client.Bot.WebSocket.Register(context.Background(), callbackToken); err != nil {
 			t.Fatalf("Register() error = %v", err)
 		}
 	}
@@ -84,7 +84,7 @@ func TestWebSocketModeRegistrarErrorsAndObserverAreRedacted(t *testing.T) {
 			records = append(records, record)
 		})
 	})
-	err := client.WebSocket.Register(context.Background(), callbackToken)
+	err := client.Bot.WebSocket.Register(context.Background(), callbackToken)
 	if err == nil {
 		t.Fatal("RegisterWebSocket() error = nil")
 	}
@@ -132,7 +132,7 @@ func TestWebSocketModeRegistrarSensitivePOSTDoesNotFollowRedirect(t *testing.T) 
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
-	err = client.WebSocket.Register(context.Background(), callbackToken)
+	err = client.Bot.WebSocket.Register(context.Background(), callbackToken)
 	var targetError *HTTPError
 	if !errors.As(err, &targetError) || targetError.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatalf("RegisterWebSocket() error = %T %#v, want HTTP 307", err, err)
@@ -178,7 +178,7 @@ func TestClientWebSocketSessionUsesSharedDispatcherAndObserver(t *testing.T) {
 		t.Fatalf("NewClient() error = %v", err)
 	}
 	delivered := make(chan events.Event, 1)
-	if err := client.Events.On("private.text", func(_ context.Context, event events.Event) error {
+	if err := client.Bot.Events.On("private.text", func(_ context.Context, event events.Event) error {
 		delivered <- event
 		return nil
 	}); err != nil {
@@ -187,7 +187,7 @@ func TestClientWebSocketSessionUsesSharedDispatcherAndObserver(t *testing.T) {
 	transport := &rootFixtureTransport{writes: make(chan []byte, 8)}
 	dialer := &rootFixtureDialer{transport: transport}
 	disabled := false
-	session, err := client.WebSocket.NewSession(infows.SessionOptions{
+	session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{
 		EndpointAllocator: infows.EndpointAllocatorFunc(func(context.Context) (infows.Endpoint, error) {
 			return infows.Endpoint{URL: "wss://fixture.example.test/ws?connection_id=private"}, nil
 		}),

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

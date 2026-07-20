@@ -16,7 +16,7 @@ import (
 	"time"
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 )
 
@@ -45,7 +45,7 @@ func TestGateDoesNotReadCredentials(t *testing.T) {
 	}
 }
 
-func TestPersonalCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
+func TestUserCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
 	var out bytes.Buffer
 	err := run(context.Background(), bytes.NewBufferString(`{"case_id":"robot2c.auth.list.before","route_id":"GET_personal_auth_list"}`), &out, func(key string) string {
 		if key == "INFOFLOW_RUN_SAFE_ONLINE_SMOKE" {
@@ -65,11 +65,11 @@ func TestPersonalCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
 	}
 }
 
-func TestPersonalGrantClosedIsBlockedWithoutRawLeak(t *testing.T) {
-	if !personalGrantClosed(infoflow.PersonalRawResult{Data: json.RawMessage(`{"status":"closed"}`)}) {
+func TestUserGrantClosedIsBlockedWithoutRawLeak(t *testing.T) {
+	if !personalGrantClosed(infoflow.UserRawResult{Data: json.RawMessage(`{"status":"closed"}`)}) {
 		t.Fatal("closed grant was not recognized")
 	}
-	if personalGrantClosed(infoflow.PersonalRawResult{Data: json.RawMessage(`{"status":"open"}`)}) {
+	if personalGrantClosed(infoflow.UserRawResult{Data: json.RawMessage(`{"status":"open"}`)}) {
 		t.Fatal("open grant was treated as closed")
 	}
 }
@@ -243,7 +243,7 @@ func TestExistingAuthPrecleanupIsOptInAndRequiresIndependentToken(t *testing.T) 
 }
 
 func TestAuthListPrecheckEvidenceIsRedactedAndSignalsConflict(t *testing.T) {
-	evidence := authListPrecheckEvidence(infoflow.PersonalRawResult{Data: json.RawMessage(`{"data":{"items":[{"instanceId":"secret-instance","status":"ACTIVE","permissions":["infoflow:im:message:read"]}]}}`)})
+	evidence := authListPrecheckEvidence(infoflow.UserRawResult{Data: json.RawMessage(`{"data":{"items":[{"instanceId":"secret-instance","status":"ACTIVE","permissions":["infoflow:im:message:read"]}]}}`)})
 	if evidence["authorization_record_count"] != 1 || evidence["active_record_present"] != true || evidence["permissions_field_present"] != true {
 		t.Fatalf("evidence=%#v", evidence)
 	}
@@ -273,7 +273,7 @@ func TestAuthListRequestShapeRedactsIdentityValues(t *testing.T) {
 }
 
 func TestReadOnlyIdentityAllowsLocalUGateDiscovery(t *testing.T) {
-	if !(environment{personalInstanceID: "instance", robot2cToken: "token"}).hasPersonalIdentityReadOnly() {
+	if !(environment{personalInstanceID: "instance", robot2cToken: "token"}).hasUserIdentityReadOnly() {
 		t.Fatal("explicit Robot2C identity was rejected")
 	}
 }
@@ -284,7 +284,7 @@ func TestGrantProfilePrefersUGateOverStaleRobot2C(t *testing.T) {
 		t.Fatal("fixture tokens missing")
 	}
 	// grantAuthSuccessClient's explicit UGate branch is selected whenever the
-	// UGate value is present; the JSON is normalized by PersonalConfig before
+	// UGate value is present; the JSON is normalized by UserConfig before
 	// request construction, so Robot2c-Token cannot be emitted by that client.
 	if !strings.HasPrefix(strings.TrimSpace(env.ugateToken), "{") {
 		t.Fatal("fixture must exercise JSON UGate input")
@@ -587,7 +587,7 @@ func TestSummaryCorrelationDiagnosticsAllowlistAndNestedAckPresence(t *testing.T
 }
 
 func TestLatestContactsRawResponseRequiresExplicitOptIn(t *testing.T) {
-	out := infoflow.LatestContactsResult{Contacts: []infoflow.PersonalContact{{ID: "contact-1"}}, Text: "1 latest contacts", RawPages: []json.RawMessage{json.RawMessage(`{"code":210,"msg":"success","data":{"top_list":[]}}`)}}
+	out := infoflow.LatestContactsResult{Contacts: []infoflow.UserContact{{ID: "contact-1"}}, Text: "1 latest contacts", RawPages: []json.RawMessage{json.RawMessage(`{"code":210,"msg":"success","data":{"top_list":[]}}`)}}
 	redacted := latestContactsEvidence(out, false)
 	if _, ok := redacted["latest_contacts_raw_response"]; ok {
 		t.Fatalf("raw response emitted without opt-in: %#v", redacted)
@@ -988,7 +988,7 @@ func TestSerialRoundTripperDoesNotRetry(t *testing.T) {
 	}
 }
 
-func TestPersonalUGateCalendarMeetingSuiteRunsSerialWorkflow(t *testing.T) {
+func TestUserUGateCalendarMeetingSuiteRunsSerialWorkflow(t *testing.T) {
 	var routes []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		routes = append(routes, r.URL.Path)
@@ -1036,12 +1036,12 @@ func TestPersonalUGateCalendarMeetingSuiteRunsSerialWorkflow(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), User: infoflow.UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	env := environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true, meetingEndSignaled: true}
-	r := runPersonalUGateCalendarMeeting(context.Background(), client, env, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
+	r := runUserUGateCalendarMeeting(context.Background(), client, env, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
 	if r.Status != "passed" || r.CleanupStatus != "completed" {
 		t.Fatalf("result=%#v", r)
 	}
@@ -1054,19 +1054,19 @@ func TestPersonalUGateCalendarMeetingSuiteRunsSerialWorkflow(t *testing.T) {
 	}
 }
 
-func TestPersonalUGateCalendarMeetingSuiteMutationGateSkipsWrites(t *testing.T) {
+func TestUserUGateCalendarMeetingSuiteMutationGateSkipsWrites(t *testing.T) {
 	var routes []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		routes = append(routes, r.URL.Path)
 		writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
 	}))
 	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), User: infoflow.UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	env := environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: false}
-	r := runPersonalUGateCalendarMeeting(context.Background(), client, env, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
+	r := runUserUGateCalendarMeeting(context.Background(), client, env, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
 	if r.Status != "blocked" || r.Evidence["classification"] != "mutation_gate_required" {
 		t.Fatalf("result=%#v", r)
 	}
@@ -1077,13 +1077,13 @@ func TestPersonalUGateCalendarMeetingSuiteMutationGateSkipsWrites(t *testing.T) 
 	}
 }
 
-func TestPersonalEventIDFindsNestedMeetingEvent(t *testing.T) {
+func TestUserEventIDFindsNestedMeetingEvent(t *testing.T) {
 	if got := personalEventID(json.RawMessage(`{"data":{"result":{"meetings":[{"eventId":"nested-event"}]}}}`)); got != "nested-event" {
 		t.Fatalf("event id=%q", got)
 	}
 }
 
-func TestPersonalUGateCalendarSuiteReturnsRedactedCreateDiagnostics(t *testing.T) {
+func TestUserUGateCalendarSuiteReturnsRedactedCreateDiagnostics(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/calendar/events/v4" {
 			t.Fatalf("unexpected route %s", r.URL.Path)
@@ -1092,11 +1092,11 @@ func TestPersonalUGateCalendarSuiteReturnsRedactedCreateDiagnostics(t *testing.T
 		_, _ = io.WriteString(w, `{"code":4001,"message":"bad owner owner@baidu.com","request_id":"req-create"}`)
 	}))
 	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), User: infoflow.UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", allowCalendarMutation: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
+	r := runUserUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", allowCalendarMutation: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
 	if r.Status != "failed" {
 		t.Fatalf("status=%q result=%#v", r.Status, r)
 	}
@@ -1109,7 +1109,7 @@ func TestPersonalUGateCalendarSuiteReturnsRedactedCreateDiagnostics(t *testing.T
 	}
 }
 
-func TestPersonalUGateCalendarSuiteMarksMissingArtifactsBlocked(t *testing.T) {
+func TestUserUGateCalendarSuiteMarksMissingArtifactsBlocked(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "fetchasr") || strings.Contains(r.URL.Path, "fetchaigc") || strings.Contains(r.URL.Path, "fetchLinkInfo") {
 			w.WriteHeader(http.StatusNotImplemented)
@@ -1119,11 +1119,11 @@ func TestPersonalUGateCalendarSuiteMarksMissingArtifactsBlocked(t *testing.T) {
 		writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
 	}))
 	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), User: infoflow.UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true, meetingEndSignaled: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
+	r := runUserUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true, meetingEndSignaled: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
 	if r.Status != "blocked" || r.Evidence["classification"] != "artifact_not_ready" {
 		t.Fatalf("result=%#v", r)
 	}
@@ -1140,11 +1140,11 @@ func TestMeetingEndGateDefaultsToAwaitingWithoutAutomaticContinuation(t *testing
 		writeAdapterJSON(w, `{"code":"ok","data":{"eventId":"event-1"}}`)
 	}))
 	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), User: infoflow.UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
+	r := runUserUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", safeCalendarUser: "safe-user@baidu.com", meetingInvitee: "invitee@baidu.com", allowCalendarMutation: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, time.Now)
 	if r.Status != "blocked" || r.Evidence["classification"] != "awaiting_meeting_end" {
 		t.Fatalf("result=%#v", r)
 	}
@@ -1160,7 +1160,7 @@ func TestMeetingEndGateAcceptsOwnerSignalFile(t *testing.T) {
 	}
 }
 
-func TestPersonalMeetingArtifactOnlyUsesLatestEventWithoutMutations(t *testing.T) {
+func TestUserMeetingArtifactOnlyUsesLatestEventWithoutMutations(t *testing.T) {
 	var routes []string
 	var fetchIDs []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1180,11 +1180,11 @@ func TestPersonalMeetingArtifactOnlyUsesLatestEventWithoutMutations(t *testing.T
 		writeAdapterJSON(w, `{"code":"ok","data":{}}`)
 	}))
 	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), Personal: infoflow.PersonalConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", HTTPClient: server.Client(), User: infoflow.UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL, MeetingBaseURL: server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runPersonalUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", artifactOnly: true, meetingEndSignaled: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
+	r := runUserUGateCalendarMeeting(context.Background(), client, environment{runID: "run", ugateToken: "ugate-token", artifactOnly: true, meetingEndSignaled: true}, smokeCase{CaseID: "personal.ugate_calendar_meeting.v1", RouteID: "personal_ugate_calendar_meeting"}, func() time.Time { return time.Unix(1700000000, 0) })
 	if r.Status != "passed" || r.Evidence["classification"] != "artifact_only_completed" {
 		t.Fatalf("result=%#v", r)
 	}

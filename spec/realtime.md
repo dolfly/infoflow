@@ -6,8 +6,8 @@ This specification is the SDK-local source of truth for the additive T4 event
 receive runtime. It does not change the L1 HTTP/message contract in
 `spec/l0-l1-http.md`.
 
-`NewClient` creates one `events.Dispatcher` and exposes it as `client.Events`.
-`client.Webhook.NewReceiver` and `client.WebSocket.NewSession` use that same
+`NewClient` creates one `events.Dispatcher` and exposes it as `client.Bot.Events`.
+`client.Bot.Webhook.NewReceiver` and `client.Bot.WebSocket.NewSession` use that same
 dispatcher, the Client's realtime observer/error hooks, and the appropriate
 existing auth/HTTP runtime unless an advanced option supplies an explicit
 override. Constructors perform validation only and do not contact the network.
@@ -103,7 +103,7 @@ Handler failure is isolated and an accepted callback still returns
 
 ### Webhook callback registration
 
-`client.Webhook.Register` rejects missing fields or a non-HTTPS callback URL
+`client.Bot.Webhook.Register` rejects missing fields or a non-HTTPS callback URL
 before I/O. It reuses the Client token manager and authenticated transport to
 call `POST /imRobot/updateReCallUrl` with:
 
@@ -223,7 +223,7 @@ at most one submission for the entire Session, including across reconnects or
 a later explicit Connect. A failure is reported but is not retried and does
 not disconnect.
 
-The Client also exposes synchronous `client.WebSocket.Register(ctx, token)`.
+The Client also exposes synchronous `client.Bot.WebSocket.Register(ctx, token)`.
 Operational flows that must restore an earlier callback mode disable
 `AutoRegister`, complete this call explicitly, and only then begin restoration.
 The endpoint-allocation and callback-registration HTTP clients reject every

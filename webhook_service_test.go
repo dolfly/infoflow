@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/webhook"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 type callbackCaptureObserver struct {
@@ -55,18 +55,18 @@ func TestWebhookClientSurfaceSharesDispatcherAndRegistersRequiredHeaders(t *test
 	defer server.Close()
 
 	client := newFixtureClient(t, server, time.Now)
-	receiver, err := client.Webhook.NewReceiver(webhook.Options{
+	receiver, err := client.Bot.Webhook.NewReceiver(webhook.Options{
 		CheckToken:     "callback-token",
 		EncodingAESKey: "encoding-key",
 	})
 	if err != nil {
 		t.Fatalf("NewReceiver() error = %v", err)
 	}
-	if receiver.Dispatcher() != client.Events {
-		t.Fatal("Webhook receiver did not inherit client.Events")
+	if receiver.Dispatcher() != client.Bot.Events {
+		t.Fatal("Webhook receiver did not inherit client.Bot.Events")
 	}
 
-	result, err := client.Webhook.Register(context.Background(), webhook.Registration{
+	result, err := client.Bot.Webhook.Register(context.Background(), webhook.Registration{
 		CallbackURL:    "https://callback.example.test/infoflow",
 		Token:          "callback-token",
 		EncodingAESKey: "encoding-key",
@@ -107,7 +107,7 @@ func TestWebhookRegisterRejectsNonHTTPSBeforeTokenIO(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewClient() error = %v", err)
 			}
-			_, err = client.Webhook.Register(context.Background(), tt.registration)
+			_, err = client.Bot.Webhook.Register(context.Background(), tt.registration)
 			var target *ConfigError
 			if !errors.As(err, &target) {
 				t.Fatalf("error = %T %v, want *ConfigError", err, err)
@@ -154,7 +154,7 @@ func TestWebhookRegisterSensitivePOSTDoesNotFollowRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
-	_, err = client.Webhook.Register(context.Background(), webhook.Registration{
+	_, err = client.Bot.Webhook.Register(context.Background(), webhook.Registration{
 		CallbackURL: "https://callback.example.test/infoflow",
 		Token:       callbackSecret, EncodingAESKey: "sensitive-webhook-aes-key",
 	})
@@ -187,7 +187,7 @@ func TestWebhookRegisterServiceErrorAndDiagnosticsAreRedacted(t *testing.T) {
 	client := newFixtureClient(t, server, time.Now, func(cfg *Config) {
 		cfg.Realtime = RealtimeConfig{Observer: observer}
 	})
-	_, err := client.Webhook.Register(context.Background(), webhook.Registration{
+	_, err := client.Bot.Webhook.Register(context.Background(), webhook.Registration{
 		CallbackURL: "https://callback.example.test/infoflow", Token: callbackToken, EncodingAESKey: encodingKey,
 	})
 	var target *BusinessError

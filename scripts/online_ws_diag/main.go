@@ -10,9 +10,9 @@ import (
 	"time"
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 func readEnv(path string) (map[string]string, error) {
@@ -73,17 +73,17 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	_ = client.Events.On("connected", func(_ context.Context, event events.Event) error {
+	_ = client.Bot.Events.On("connected", func(_ context.Context, event events.Event) error {
 		s.state = "connected"
 		s.write()
 		fmt.Printf("CONNECTION_ID=%v\n", event.Payload()["connectionId"])
 		return nil
 	})
-	_ = client.Events.On("heartbeat", func(_ context.Context, _ events.Event) error { s.state = "connected_heartbeat"; s.write(); return nil })
+	_ = client.Bot.Events.On("heartbeat", func(_ context.Context, _ events.Event) error { s.state = "connected_heartbeat"; s.write(); return nil })
 	// Keep the summary route registered for the next explicitly authorized
 	// runner start. Only normalized routing metadata is persisted; payload and
 	// message contents are deliberately discarded.
-	_ = client.Events.On("event.message_summary_result", func(_ context.Context, event events.Event) error {
+	_ = client.Bot.Events.On("event.message_summary_result", func(_ context.Context, event events.Event) error {
 		s.events = append(s.events, map[string]any{
 			"route": event.Type, "chat_type": event.ChatType, "message_type": event.MessageType,
 			"event_type": event.EventType, "trigger_type": event.TriggerType, "timestamp": event.Timestamp,
@@ -92,7 +92,7 @@ func main() {
 		return nil
 	})
 	enabled := true
-	session, err := client.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &enabled, AutoRegisterDelay: 10 * time.Millisecond, EndpointTimeout: 20 * time.Second, ConnectTimeout: 20 * time.Second})
+	session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &enabled, AutoRegisterDelay: 10 * time.Millisecond, EndpointTimeout: 20 * time.Second, ConnectTimeout: 20 * time.Second})
 	if err != nil {
 		fail(err)
 	}

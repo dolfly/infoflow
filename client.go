@@ -4,21 +4,34 @@ import (
 	"net/http"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
 )
 
 // Client is the InfoFlow SDK facade. IM contains messaging capabilities.
 type Client struct {
+	Bot               BotScope
+	User              UserScope
+	UserAuthorization UserAuthService
+	config            runtimeConfig
+}
+
+// BotScope groups capabilities invoked with the Bot/App identity.
+type BotScope struct {
 	IM        IMService
 	Robot     RobotService
-	Personal  PersonalService
 	Events    *events.Dispatcher
 	Webhook   WebhookService
 	WebSocket WebSocketService
-	config    runtimeConfig
+}
+
+// UserScope groups capabilities invoked with a User/Robot2C/UGate identity.
+type UserScope struct {
+	IM       UserIMService
+	Calendar UserCalendarService
+	Meeting  UserMeetingService
 }
 
 // IMService groups instant-messaging domains.
@@ -73,34 +86,40 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	})
 	logIDs := &clientMessageIDGenerator{now: now}
 	personalLogIDs := &clientMessageIDGenerator{now: now}
-	robot2cProfile := newPersonalProfile(personalBase(normalized.personal.Robot2CBaseURL, DefaultRobot2CBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
-	calendarProfile := newPersonalProfile(personalBase(normalized.personal.CalendarBaseURL, DefaultPersonalCalendarBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
-	meetingProfile := newPersonalProfile(personalBase(normalized.personal.MeetingBaseURL, DefaultPersonalMeetingBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
+	robot2cProfile := newUserProfile(personalBase(normalized.personal.Robot2CBaseURL, DefaultRobot2CBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
+	calendarProfile := newUserProfile(personalBase(normalized.personal.CalendarBaseURL, DefaultUserCalendarBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
+	meetingProfile := newUserProfile(personalBase(normalized.personal.MeetingBaseURL, DefaultUserMeetingBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
+	webhookService := WebhookService{
+		dispatcher: dispatcher,
+		transport:  transportClient,
+		tokens:     tokens,
+		logIDs:     logIDs,
+		realtime:   normalized.realtime,
+	}
+	websocketService := WebSocketService{
+		dispatcher: dispatcher,
+		transport:  transportClient,
+		tokens:     tokens,
+		logIDs:     logIDs,
+		realtime:   normalized.realtime,
+		appKey:     normalized.appKey,
+		appSecret:  normalized.appSecret,
+		httpClient: normalized.httpClient,
+		dialerFactory: func(httpClient *http.Client) infows.Dialer {
+			return infows.NewCoderDialer(httpClient)
+		},
+	}
 	return &Client{
-		IM:       IMService{Message: message, Group: group},
-		Robot:    robot,
-		Personal: PersonalService{Auth: PersonalAuthService{profile: robot2cProfile}, IM: PersonalIMService{Message: PersonalMessageService{profile: robot2cProfile}}, Calendar: PersonalCalendarService{profile: calendarProfile, hubProfile: meetingProfile}, Meeting: PersonalMeetingService{profile: meetingProfile}},
-		Events:   dispatcher,
-		Webhook: WebhookService{
-			dispatcher: dispatcher,
-			transport:  transportClient,
-			tokens:     tokens,
-			logIDs:     logIDs,
-			realtime:   normalized.realtime,
+		Bot: BotScope{
+			IM: IMService{Message: message, Group: group}, Robot: robot,
+			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
-		WebSocket: WebSocketService{
-			dispatcher: dispatcher,
-			transport:  transportClient,
-			tokens:     tokens,
-			logIDs:     logIDs,
-			realtime:   normalized.realtime,
-			appKey:     normalized.appKey,
-			appSecret:  normalized.appSecret,
-			httpClient: normalized.httpClient,
-			dialerFactory: func(httpClient *http.Client) infows.Dialer {
-				return infows.NewCoderDialer(httpClient)
-			},
+		User: UserScope{
+			IM:       UserIMService{Message: UserMessageService{profile: robot2cProfile}},
+			Calendar: UserCalendarService{profile: calendarProfile, hubProfile: meetingProfile},
+			Meeting:  UserMeetingService{profile: meetingProfile},
 		},
-		config: normalized,
+		UserAuthorization: UserAuthService{profile: robot2cProfile},
+		config:            normalized,
 	}, nil
 }

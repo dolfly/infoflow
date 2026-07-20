@@ -6,12 +6,12 @@ import (
 	"regexp"
 	"strconv"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
 )
 
 // WebSocketService creates independent sessions bound to the Client's shared

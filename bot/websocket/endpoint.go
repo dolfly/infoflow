@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 const (

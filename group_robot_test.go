@@ -14,7 +14,7 @@ func TestCreateGroupPreservesPlatformCodeAndMessage(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":321,"errmsg":"owner is not eligible"}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).IM.Group.Create(context.Background(), CreateGroupRequest{
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
 	var business *BusinessError
@@ -48,7 +48,7 @@ func TestCreateGroupBFlexConformance(t *testing.T) {
 				writeJSON(w, http.StatusOK, tt.body)
 			})
 			defer s.Close()
-			result, err := newFixtureClient(t, s, time.Now).IM.Group.Create(context.Background(), CreateGroupRequest{
+			result, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
 				GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 			})
 			if tt.business != "" {
@@ -83,7 +83,7 @@ func TestCreateGroupBFlexMalformedRetainsRequestID(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"requestId":"r-incomplete"}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).IM.Group.Create(context.Background(), CreateGroupRequest{
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
 	var malformed *MalformedResponseError
@@ -100,7 +100,7 @@ func TestCreateGroupBFlexDoesNotRecursivelySearchPayload(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"other":{"groupid":106}}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).IM.Group.Create(context.Background(), CreateGroupRequest{
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
 	var malformed *MalformedResponseError
@@ -114,7 +114,7 @@ func TestCreateGroupBFlexRetainsExistingNestedCreateShape(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"data":{"groupid":105,"failMembers":["a@baidu.com"]}}}`)
 	})
 	defer s.Close()
-	result, err := newFixtureClient(t, s, time.Now).IM.Group.Create(context.Background(), CreateGroupRequest{
+	result, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
 	if err != nil {
@@ -132,19 +132,19 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 		check        func(map[string]any) bool
 	}{
 		{"/api/v1/robot/group/updateName", http.MethodPost, func(c *Client) error {
-			_, e := c.IM.Group.UpdateName(context.Background(), UpdateGroupNameRequest{GroupID: 7, Name: "n"})
+			_, e := c.Bot.IM.Group.UpdateName(context.Background(), UpdateGroupNameRequest{GroupID: 7, Name: "n"})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["name"] == "n" }},
 		{"/api/v1/im/group/quit", http.MethodPost, func(c *Client) error {
-			_, e := c.IM.Group.Quit(context.Background(), GroupIDRequest{GroupID: 7})
+			_, e := c.Bot.IM.Group.Quit(context.Background(), GroupIDRequest{GroupID: 7})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) }},
 		{"/api/v1/im/group/sidebar", http.MethodPut, func(c *Client) error {
-			_, e := c.IM.Group.SetSidebar(context.Background(), SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: 1, CustomSidebar: 0})
+			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: 1, CustomSidebar: 0})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["sidebarLink"] == "https://x" }},
 		{"/api/v1/im/group/managers/set", http.MethodPost, func(c *Client) error {
-			_, e := c.IM.Group.SetManagers(context.Background(), SetManagersRequest{GroupID: 7, UserEmails: []string{"member@example.com"}, RobotAgentIDs: []int64{}})
+			_, e := c.Bot.IM.Group.SetManagers(context.Background(), SetManagersRequest{GroupID: 7, UserEmails: []string{"member@example.com"}, RobotAgentIDs: []int64{}})
 			return e
 		}, func(b map[string]any) bool {
 			users, usersOK := b["userEmails"].([]any)
@@ -152,7 +152,7 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 			return b["groupId"] == float64(7) && usersOK && len(users) == 1 && users[0] == "member@example.com" && robotsOK && len(robots) == 0
 		}},
 		{"/api/v1/robot/commands/set", http.MethodPost, func(c *Client) error {
-			_, e := c.Robot.SetShortcutCommands(context.Background(), []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}})
+			_, e := c.Bot.Robot.SetShortcutCommands(context.Background(), []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}})
 			return e
 		}, func(b map[string]any) bool { return len(b["all_commands"].([]any)) == 1 }},
 	}
@@ -192,7 +192,7 @@ func TestModifyUserRemarkSerializesEmailAsUUAPPrefix(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).IM.Group.ModifyUserRemark(context.Background(), ModifyUserRemarkRequest{ToUserID: "fixture-owner@baidu.com", GroupID: "7", Remark: "safe"})
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.ModifyUserRemark(context.Background(), ModifyUserRemarkRequest{ToUserID: "fixture-owner@baidu.com", GroupID: "7", Remark: "safe"})
 	if err != nil {
 		t.Fatal(err)
 	}
