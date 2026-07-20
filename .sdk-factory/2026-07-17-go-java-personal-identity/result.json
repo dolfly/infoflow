@@ -1,0 +1,64 @@
+{
+  "change_id": "2026-07-17-go-java-personal-identity",
+  "language": "go",
+  "commit": "fde89f160149901779b93a7e0e63f6bffc1fedfa",
+  "implementation_commit": "fde89f160149901779b93a7e0e63f6bffc1fedfa",
+  "evidence_commit": "d2a77c7",
+  "status": "blocked",
+  "scope": "single-process Robot2C authorization and personal-message async workflow",
+  "delivery_units": {
+    "ws_callback_before_grant": "implemented",
+    "auth_success_correlation_and_memory_token": "implemented; event data.token only, case-insensitive actual-field correlation",
+    "auth_already_granted_no_new_event": "implemented; explicit authorized_no_new_event classification",
+    "latest_contacts_robot2c_only": "implemented",
+    "create_summary_existing_session": "implemented on the grant-registered dispatcher",
+    "import_summary_existing_session": "implemented on the same grant-registered dispatcher",
+    "revoke_cleanup": "implemented; every post-grant exit attempts one revoke",
+    "workflow_evidence_capture": "implemented; redacted grant request/response envelope shape, ack path/value, request-id presence, WS phase timing, handlers and received event counts",
+    "existing_auth_precleanup_gate": "implemented; default off, requires explicit gate plus independent INFOFLOW_SMOKE_EXISTING_ROBOT2C_TOKEN, one revoke only"
+  },
+  "commands": [
+    "Go 1.25.12: gofmt and go test ./scripts/smoke_adapter (passed)",
+    "Go 1.25.12: go test -race ./... (passed)"
+  ],
+  "smoke": {
+    "status": "blocked",
+    "attempts": 1,
+    "classification": "authorized_no_new_event",
+    "request_shape": "recorded in online-workflow-evidence-20260717.json; values redacted",
+    "response_raw": "evidence_unavailable; only decoded grant data was retained",
+    "ws_diagnostics": "connect and callback registration completed; endpoint URL and timings evidence_unavailable; zero events received",
+    "registration_settle_delay_ms": 500,
+    "settle_exercised_by_recorded_attempt": false,
+    "no_retry": true,
+    "next_attempt_capture": {
+      "enabled": true,
+      "online_run_performed": false,
+      "grant_http_status_and_envelope": "captured_in_memory_and_redacted_before_evidence",
+      "ws_phase_timing_and_event_counts": "captured_via_redacted observer trace",
+      "existing_auth_precleanup": "opt_in_only_with_independent_token"
+    },
+    "post_implementation_online_attempt": {
+      "attempted": true,
+      "status": "evidence_unavailable_no_network_confirmed",
+      "result_capture": "workflow command output was lost by a local zsh variable-assignment error; subsequent process audit found no residual process and the required app credentials were absent, so no HTTP request was sent",
+      "retry": "not_performed",
+      "process_status": "no process remains",
+      "cleanup_status": "not_applicable_no_request",
+      "readonly_audit": "readonly-audit-20260717-v4.json"
+    }
+  },
+  "blockers": [
+    "Platform reported authorization already granted without emitting a new auth_success event; the read-only precheck reported zero records. The retained response does not preserve the exact JSON path/value or envelope, so the cause of the state conflict is evidence_unavailable. Per no-retry policy, latest/create/import/revoke were not executed.",
+    "The one post-implementation workflow invocation lost its shell output; follow-up read-only audit v2 confirmed app credentials and old token were present but instance id was absent, so both audit calls were blocked before HTTP (zero requests) and no grant/revoke/summary workflow was performed.",
+    "Readonly audit v4 used the control-plane instance-id constant and completed both HTTP calls: old Robot2C returned platform code 52001 (invalid/unusable token; exact envelope message unavailable), while UGate-only returned success with zero records and no active/permission fields."
+  ],
+  "state_conflict": {
+    "precheck_active_record_count": 0,
+    "grant_acknowledgement": "already_granted (exact path/value evidence_unavailable)",
+    "likely_classes": ["eventual_consistency", "user_or_instance_scope_mismatch", "platform_acknowledgement_path"],
+    "inference_policy": "listed as possibilities only; no class is asserted without retained raw response",
+    "already_granted_auth_success_policy": "do not wait for a new auth_success or reuse a stale token; this matches Node's grant API, which returns the HTTP grant result independently of event delivery"
+  },
+  "sensitive_values_redacted": true
+}

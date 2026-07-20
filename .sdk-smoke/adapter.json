@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "language": "go",
+  "command": "go run ./scripts/smoke_adapter",
+  "supports": ["case_v1"],
+  "env_profiles": ["safe_online"],
+  "suite_ids": ["go-java.legacy_calendar_meeting.v1", "personal.ugate_calendar_meeting.v1", "robot.safe_online_core.v1", "robot2c.personal_message.v1"]
+}

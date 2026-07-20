@@ -1,0 +1,3484 @@
+// Command smoke_adapter runs exactly one redacted safe-online smoke case.
+// It is deliberately not a matrix runner: orchestration owns ordering,
+// dependencies, aggregation, and release decisions.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+)
+
+const minimumInterval = 500 * time.Millisecond
+
+// defaultMenuMainKey is the owner-provided, real menu configuration used by
+// disposable group smoke when an explicit environment override is absent.
+// It is not a credential and INFOFLOW_SMOKE_MENU_MAIN_KEY always takes
+// precedence for a different approved robot/menu setup.
+const defaultMenuMainKey = "key_2901"
+
+// defaultSafeMember is the owner-approved distinct human member for future
+// disposable group-management smoke when no explicit member is configured.
+const defaultSafeMember = "zhouyue09@baidu.com"
+
+type smokeCase struct {
+	CaseID  string `json:"case_id"`
+	RouteID string `json:"route_id"`
+}
+
+type result struct {
+	SchemaVersion int            `json:"schema_version"`
+	RunID         string         `json:"run_id"`
+	Language      string         `json:"language"`
+	CaseID        string         `json:"case_id"`
+	RouteID       string         `json:"route_id"`
+	Status        string         `json:"status"`
+	CleanupStatus string         `json:"cleanup_status"`
+	Evidence      map[string]any `json:"evidence"`
+}
+
+type environment struct {
+	appKey                      string
+	appSecret                   string
+	userID                      string
+	groupOwner                  string
+	safeMember                  string
+	menuMainKey                 string
+	agentID                     int64
+	groupID                     int64
+	historyGroup                int64
+	runID                       string
+	interval                    time.Duration
+	resumeAfter                 string
+	allowGroupContinuation      bool
+	robot2cToken                string
+	ugateToken                  string
+	personalInstanceID          string
+	personalPermission          string
+	allowExistingAuthPrecleanup bool
+	existingRobot2CToken        string
+	safeCalendarUser            string
+	meetingInvitee              string
+	allowCalendarMutation       bool
+	summaryTimeout              time.Duration
+	meetingEndSignalFile        string
+	meetingEndSignaled          bool
+	meetingEndTimeout           time.Duration
+	artifactOnly                bool
+	includeRawResponse          bool
+	correlationDiagnostics      bool
+}
+
+func main() {
+	if err := run(context.Background(), os.Stdin, os.Stdout, os.Getenv, time.Now, time.Sleep); err != nil {
+		fmt.Fprintln(os.Stderr, "smoke adapter failed:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(string) string, now func() time.Time, sleep func(time.Duration)) error {
+	var c smokeCase
+	if err := json.NewDecoder(io.LimitReader(input, 64<<10)).Decode(&c); err != nil {
+		return fmt.Errorf("read case: %w", err)
+	}
+	if c.CaseID == "" || c.RouteID == "" {
+		return errors.New("case_id and route_id are required")
+	}
+
+	// Do not inspect credentials unless the explicit live gate is open.
+	if getenv("INFOFLOW_RUN_SAFE_ONLINE_SMOKE") != "1" {
+		return write(output, baseResult(c, getenv("INFOFLOW_SMOKE_RUN_ID"), "blocked", cleanupFor(c.CaseID), "gate_required"))
+	}
+	// A missing public facade is a product surface fact, not a credential or
+	// resource problem. Report it before attempting to resolve live inputs.
+	env, err := readEnvironment(getenv)
+	if err != nil {
+		return write(output, baseResult(c, getenv("INFOFLOW_SMOKE_RUN_ID"), "blocked", cleanupFor(c.CaseID), "missing_input"))
+	}
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: env.appKey, AppSecret: env.appSecret, HTTPClient: throttledHTTPClient(env.interval), Personal: infoflow.PersonalConfig{Robot2CToken: env.robot2cToken, UGateToken: env.ugateToken}})
+	if err != nil {
+		return write(output, baseResult(c, env.runID, "failed", cleanupFor(c.CaseID), "client_construction_failed"))
+	}
+
+	r := baseResult(c, env.runID, "blocked", cleanupFor(c.CaseID), "unsupported_case")
+	switch c.CaseID {
+	case "robot2c.personal_message.ugate_direct_workflow":
+		r.Status, r.CleanupStatus, r.Evidence = runUgateDirectPersonalWorkflow(ctx, env, now, sleep)
+	case "robot2c.personal_message.workflow":
+		if !env.hasPersonalIdentity() || env.userID == "" || env.groupID <= 0 {
+			r.Evidence = evidence("sdk_public_personal_message_workflow", "missing_input")
+			break
+		}
+		r.Status, r.CleanupStatus, r.Evidence = runPersonalMessageWorkflow(ctx, client, env, now)
+	case "robot2c.auth.list.before":
+		if !env.hasPersonalIdentityReadOnly() {
+			r.Evidence = evidence("sdk_public_personal_auth_list", "missing_input")
+			break
+		}
+		var requestCounter requestCounter
+		auditClient, clientErr := infoflow.NewClient(infoflow.Config{AppKey: env.appKey, AppSecret: env.appSecret, HTTPClient: countedHTTPClient(env.interval, &requestCounter), Personal: infoflow.PersonalConfig{Robot2CToken: env.robot2cToken, UGateToken: env.ugateToken}})
+		if clientErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_personal_auth_list", "client_construction_failed")
+			break
+		}
+		listResult, callErr := auditClient.Personal.Auth.List(ctx, infoflow.PersonalAuthListRequest{InstanceID: env.personalInstanceID})
+		requestShape := authListRequestShape(env)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_personal_auth_list", callErr)
+			r.Evidence["request_shape"] = requestShape
+			r.Evidence["http_request_count"] = requestCounter.Value()
+		} else {
+			// The list result itself is intentionally not persisted. The workflow
+			// only needs a safe conflict signal before a mutation-capable grant.
+			r.Status, r.Evidence = "passed", authListPrecheckEvidence(listResult)
+			r.Evidence["request_shape"] = requestShape
+			r.Evidence["http_request_count"] = requestCounter.Value()
+		}
+	case "robot2c.auth.grant":
+		if !env.hasPersonalIdentity() || env.userID == "" {
+			r.Evidence = evidence("sdk_public_personal_auth_grant", "missing_input")
+			break
+		}
+		newClient, grantSession, _, callErr := grantAuthSuccessClient(ctx, client, env)
+		if grantSession != nil {
+			_ = grantSession.Disconnect(context.Background())
+		}
+		if callErr != nil {
+			classification, _ := grantWorkflowFailure(callErr)
+			r.Status, r.Evidence = "blocked", map[string]any{"method": "sdk_public_personal_auth_grant", "classification": classification, "sensitive_values_redacted": true}
+			break
+		}
+		client = newClient
+		r.Status, r.CleanupStatus, r.Evidence = "passed", "pending_revoke_cleanup", evidence("sdk_public_personal_auth_grant", "grant_open")
+	case "robot2c.message.latest_contacts":
+		if !env.hasPersonalIdentity() {
+			r.Evidence = evidence("sdk_public_personal_latest_contacts", "missing_input")
+			break
+		}
+		// Raw response inspection is an explicit, read-only diagnostic mode for
+		// this case only. It never enters grant/summary/revoke workflows.
+		maxPages := 5
+		if env.includeRawResponse {
+			maxPages = 1
+		}
+		out, callErr := client.Personal.IM.Message.GetLatestContacts(ctx, infoflow.LatestContactsRequest{Limit: 20, MaxPages: maxPages, IncludeRaw: env.includeRawResponse})
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_personal_latest_contacts", callErr)
+		} else {
+			r.Status, r.Evidence = "passed", latestContactsEvidence(out, env.includeRawResponse)
+		}
+	case "robot2c.message.create_summary":
+		if !env.hasPersonalIdentity() || env.groupID <= 0 {
+			r.Evidence = evidence("sdk_public_personal_create_summary", "missing_input")
+			break
+		}
+		end := now().UnixMilli()
+		body := map[string]any{"chatId": strconv.FormatInt(env.groupID, 10), "chatType": 2, "startTime": end - int64(time.Hour/time.Millisecond), "endTime": end}
+		r.Status, r.Evidence = runSummaryWithWebSocket(ctx, client, env.summaryTimeout, "event.message_summary_result", "sdk_public_personal_create_summary", "/im/robot/summary", body, env.correlationDiagnostics, func() (infoflow.SummaryResult, error) {
+			return client.Personal.IM.Message.CreateSummary(ctx, infoflow.CreateSummaryRequest{ChatID: strconv.FormatInt(env.groupID, 10), ChatType: "2", StartTime: end - int64(time.Hour/time.Millisecond), EndTime: end})
+		})
+	case "robot2c.message.import_summary":
+		if !env.hasPersonalIdentity() {
+			r.Evidence = evidence("sdk_public_personal_import_summary", "missing_input")
+			break
+		}
+		end := now().UnixMilli()
+		body := map[string]any{"startQueryTime": strconv.FormatInt(end-int64(time.Hour/time.Millisecond), 10), "endQueryTime": strconv.FormatInt(end, 10)}
+		r.Status, r.Evidence = runSummaryWithWebSocket(ctx, client, env.summaryTimeout, "event.important_msg_summary_result", "sdk_public_personal_import_summary", "/im/importMsgSummary", body, env.correlationDiagnostics, func() (infoflow.SummaryResult, error) {
+			return client.Personal.IM.Message.ImportSummary(ctx, infoflow.ImportSummaryRequest{StartQueryTime: end - int64(time.Hour/time.Millisecond), EndQueryTime: end})
+		})
+	case "robot2c.auth.revoke.cleanup":
+		if !env.hasPersonalIdentity() || env.userID == "" {
+			r.CleanupStatus, r.Evidence = "not_needed_no_resource_created", evidence("sdk_public_personal_auth_revoke", "missing_input")
+			break
+		}
+		_, callErr := client.Personal.Auth.Revoke(ctx, infoflow.PersonalRevokeRequest{User: env.userID, InstanceID: env.personalInstanceID})
+		if callErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_personal_auth_revoke", callErr)
+		} else {
+			r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence("sdk_public_personal_auth_revoke", "cleanup_completed")
+		}
+	case "im.message.group_history.list":
+		if env.historyGroup <= 0 {
+			r.Evidence = evidence("sdk_public_list_group_messages", "missing_input")
+			break
+		}
+		end := now().UnixMilli()
+		start := end - int64(time.Hour/time.Millisecond)
+		out, callErr := client.IM.Message.ListGroupMessages(ctx, infoflow.ListGroupMessagesRequest{ReceiverID: env.historyGroup, StartTime: start, EndTime: end, PageSize: 20})
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_list_group_messages", callErr)
+		} else {
+			r.Status, r.Evidence = "passed", map[string]any{"method": "sdk_public_list_group_messages", "item_count": len(out.Items), "has_more": out.HasMore, "page_token_present": out.PageToken != ""}
+		}
+	case "robot.detail.get":
+		_, callErr := client.Robot.GetInfo(ctx)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_robot_get_info", classify(callErr))
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_robot_get_info", "redacted_success")
+		}
+	case "robot.follow_status.get":
+		if env.userID == "" {
+			r.Evidence = evidence("sdk_public_robot_follow_status", "missing_input")
+			break
+		}
+		_, callErr := client.Robot.IsUserFollowing(ctx, env.userID)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_robot_follow_status", classify(callErr))
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_robot_follow_status", "redacted_success")
+		}
+	case "robot.group.lifecycle.disposable":
+		if env.groupOwner == "" {
+			r.Evidence = evidence("sdk_public_group_create_disband", "missing_input")
+			break
+		}
+		r = runDisposableGroup(ctx, client, env, c, now, sleep)
+	case "robot.group.lifecycle.full":
+		if env.groupOwner == "" {
+			r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_input")
+			break
+		}
+		r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
+	case "robot.group.menu_visibility.disposable":
+		if env.groupOwner == "" || env.agentID <= 0 {
+			r.Evidence = evidence("sdk_public_group_menu_visibility", "missing_input")
+			break
+		}
+		r = runDisposableMenuVisibility(ctx, client, env, c, now, sleep)
+	case "robot.group.menu_and_user_manager.disposable":
+		if env.groupOwner == "" || env.agentID <= 0 || env.safeMember == "" || env.safeMember == env.groupOwner {
+			r.Evidence = evidence("sdk_public_group_menu_and_user_manager", "missing_input")
+			break
+		}
+		r = runDisposableMenuAndUserManager(ctx, client, env, c, now, sleep)
+	case "robot.group.create_disband.disposable":
+		if env.groupOwner == "" {
+			r.Evidence = evidence("sdk_public_group_create_disband", "missing_input")
+			break
+		}
+		r = runDisposableCreateDisband(ctx, client, env, c, now, sleep)
+	case "robot.group.create_disband.diagnostic":
+		if env.groupOwner == "" || env.agentID <= 0 {
+			r.Evidence = platformDiagnosticEvidence(nil)
+			break
+		}
+		r = runCreateDisbandDiagnostic(ctx, client, env, c, now, sleep)
+	case "robot.group.create.diagnostic":
+		if env.groupOwner == "" || env.agentID <= 0 {
+			r.Evidence = evidence("sdk_public_group_create", "missing_input")
+			break
+		}
+		_, callErr := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+			GroupName: safeMessage("diagnostic-group", now()), GroupOwner: env.groupOwner,
+			MemberList: []string{env.groupOwner}, RobotList: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+		})
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", createDiagnosticEvidence(callErr)
+			break
+		}
+		// A successful create would require a cleanup request, which is outside
+		// this owner-authorized create-only diagnostic. Do not continue.
+		r.Status, r.CleanupStatus, r.Evidence = "blocked", "manual_owner_cleanup_required", evidence("sdk_public_group_create", "unexpected_success_manual_cleanup_required")
+	case "robot.shortcut_commands.get":
+		_, callErr := client.Robot.GetShortcutCommands(ctx)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_shortcut_commands_get", classify(callErr))
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_shortcut_commands_get", "redacted_success")
+		}
+	case "im.streaming_card.create.user", "im.streaming_card.update.user":
+		if env.userID == "" {
+			r.Evidence = evidence("sdk_public_streaming_card", "missing_input")
+			break
+		}
+		create, callErr := client.IM.Message.CreateStreamingCard(ctx, streamingCreatePayload(env, false, now()))
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_create", callErr)
+			break
+		}
+		modifyToken, tokenErr := streamingModifyToken(create)
+		if tokenErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_create", nil)
+			break
+		}
+		if c.CaseID == "im.streaming_card.update.user" {
+			sleep(env.interval)
+			update := streamingUserUpdatePayload(env, modifyToken)
+			response, callErr := client.IM.Message.UpdateUserStreamingCard(ctx, update)
+			if callErr != nil {
+				r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_update", callErr)
+				break
+			}
+			if !streamingResponseOK(response) {
+				r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_update", nil)
+				break
+			}
+			r.Status, r.Evidence = "passed", evidence("sdk_public_streaming_card_create_update", "modify_token_memory_only")
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_streaming_card_create", "modify_token_redacted")
+		}
+	case "im.communication.group.shared_workflow":
+		if !hasDisposableGroupInputs(env) {
+			r.Evidence = evidence("sdk_public_group_communication_workflow", "missing_input")
+			break
+		}
+		r = runSharedDisposableGroupCommunication(ctx, client, env, c, now, sleep)
+	case "im.message.send.user":
+		if env.userID == "" || env.agentID <= 0 {
+			r.Evidence = evidence("sdk_public_send_to_user", "missing_input")
+			break
+		}
+		sent, callErr := client.IM.Message.SendToUser(ctx, env.userID, safeMessage("user", now()))
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_send_to_user", callErr)
+			break
+		}
+		sleep(env.interval)
+		cleanupErr := client.IM.Message.RevokeUserMessage(ctx, infoflow.RevokeUserMessageRequest{MessageKey: strconv.FormatInt(sent.MessageKey, 10), AgentID: env.agentID})
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_revoke_user_message", cleanupErr)
+		} else {
+			r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence("sdk_public_send_to_user_revoke", "cleanup_completed")
+		}
+	case "im.message.send.group", "im.message.interaction.group", "im.streaming_card.create.group", "im.streaming_card.update.group":
+		// These manifest cases are coalesced into one group lease. Running any
+		// one in isolation would violate the no-per-case-group creation policy.
+		r.Status, r.CleanupStatus, r.Evidence = "not_applicable", "not_required", evidence("sdk_public_group_communication_workflow", "covered_by_shared_group_workflow")
+	case "voice.asr.query_result":
+		md5 := strings.TrimSpace(getenv("INFOFLOW_SMOKE_VOICE_MD5"))
+		if md5 == "" {
+			r.Evidence = evidence("sdk_public_transcribe_voice_message", "missing_input")
+			break
+		}
+		out, callErr := client.IM.Message.TranscribeVoiceMessage(ctx, md5)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_transcribe_voice_message", classify(callErr))
+		} else {
+			r.Status, r.Evidence = "passed", map[string]any{"method": "sdk_public_transcribe_voice_message", "code": out.Code, "content_present": out.Content != ""}
+		}
+	case "ws.endpoint.allocate":
+		// Connecting exercises the public allocator. AutoRegister is explicitly
+		// disabled so this read-style endpoint proof cannot change callback mode.
+		disabled := false
+		session, sessionErr := client.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &disabled})
+		if sessionErr == nil {
+			sessionErr = session.Connect(ctx)
+		}
+		if sessionErr == nil {
+			sessionErr = session.Disconnect(ctx)
+		}
+		if sessionErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_session", sessionErr)
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_websocket_session", "endpoint_connected_and_disconnected")
+		}
+	case "personal.ugate_calendar_meeting.v1", "personal.calendar.create_event", "personal.calendar.get_event", "personal.calendar.update_event", "personal.calendar.delete_event", "personal.calendar.free_busy", "personal.calendar.query_schedule", "personal.calendar.query_my_meeting_detail", "personal.meeting.list", "personal.meeting.fetch_asr", "personal.meeting.fetch_aigc", "personal.meeting.fetch_link", "personal.meeting.call":
+		r = runPersonalUGateCalendarMeeting(ctx, client, env, c, now)
+	default:
+		// This is an implemented public surface but needs restore-safe callback
+		// inputs or a dedicated endpoint allocator facade not currently exposed.
+		r.Evidence = evidence("sdk_public_method_requires_case_inputs", "missing_input")
+	}
+
+	// Single-route cases perform one public SDK action; the personal UGate
+	// suite is the deliberate multi-route exception and throttles every actual
+	// request through its serial transport. Preserve the suite's default pacing
+	// for callers that execute cases sequentially in-process.
+	if r.Status == "passed" {
+		sleep(env.interval)
+	}
+	return write(output, r)
+}
+
+func runUgateDirectPersonalWorkflow(ctx context.Context, env environment, now func() time.Time, sleep func(time.Duration)) (string, string, map[string]any) {
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: env.appKey, AppSecret: env.appSecret, HTTPClient: throttledHTTPClient(env.interval), Personal: infoflow.PersonalConfig{UGateToken: env.ugateToken}})
+	if err != nil {
+		return "blocked", "not_required", ugateDirectEvidence("client_construction_failed")
+	}
+	listResult, err := client.Personal.Auth.List(ctx, infoflow.PersonalAuthListRequest{})
+	if err != nil {
+		return "blocked", "not_required", ugateDirectEvidence("auth_list_failed")
+	}
+	listEvidence := personalEnvelopeEvidence(listResult)
+	sleep(env.interval)
+	latestResult, err := client.Personal.IM.Message.GetLatestContacts(ctx, infoflow.LatestContactsRequest{Limit: 20, MaxPages: 5, IncludeRaw: true})
+	if err != nil {
+		return "blocked", "not_required", ugateDirectEvidence("latest_contacts_failed")
+	}
+	latestEvidence := map[string]any{"contact_count": len(latestResult.Contacts), "text_present": latestResult.Text != "", "raw_page_count": len(latestResult.RawPages), "page_envelopes": rawPageEnvelopeEvidence(latestResult.RawPages), "sensitive_values_redacted": true}
+	sleep(env.interval)
+	if env.groupID <= 0 {
+		return "blocked", "not_required", ugateDirectEvidence("missing_summary_chat")
+	}
+	end := now().UnixMilli()
+	body := map[string]any{"chatId": strconv.FormatInt(env.groupID, 10), "chatType": 2, "startTime": end - 3600000, "endTime": end}
+	status, createEvidence := runSummaryWithWebSocket(ctx, client, env.summaryTimeout, "event.message_summary_result", "ugate_direct_create_summary", "/im/robot/summary", body, env.correlationDiagnostics, func() (infoflow.SummaryResult, error) {
+		return client.Personal.IM.Message.CreateSummary(ctx, infoflow.CreateSummaryRequest{ChatID: strconv.FormatInt(env.groupID, 10), ChatType: "2", StartTime: end - 3600000, EndTime: end})
+	})
+	if status != "passed" {
+		e := ugateDirectEvidence("create_summary_failed")
+		e["steps"] = map[string]any{"auth_list": listEvidence, "latest_contacts": latestEvidence, "create_summary": createEvidence}
+		return "blocked", "not_required", e
+	}
+	sleep(env.interval)
+	importBody := map[string]any{"startQueryTime": strconv.FormatInt(end-3600000, 10), "endQueryTime": strconv.FormatInt(end, 10)}
+	status, importEvidence := runSummaryWithWebSocket(ctx, client, env.summaryTimeout, "event.important_msg_summary_result", "ugate_direct_import_summary", "/im/importMsgSummary", importBody, env.correlationDiagnostics, func() (infoflow.SummaryResult, error) {
+		return client.Personal.IM.Message.ImportSummary(ctx, infoflow.ImportSummaryRequest{StartQueryTime: end - 3600000, EndQueryTime: end})
+	})
+	if status != "passed" {
+		e := ugateDirectEvidence("import_summary_failed")
+		e["steps"] = map[string]any{"auth_list": listEvidence, "latest_contacts": latestEvidence, "create_summary": createEvidence, "import_summary": importEvidence}
+		return "blocked", "not_required", e
+	}
+	e := ugateDirectEvidence("completed")
+	e["steps"] = map[string]any{"auth_list": listEvidence, "latest_contacts": latestEvidence, "create_summary": createEvidence, "import_summary": importEvidence}
+	return "passed", "not_required", e
+}
+
+func personalEnvelopeEvidence(result infoflow.PersonalRawResult) map[string]any {
+	var root map[string]json.RawMessage
+	_ = json.Unmarshal(result.RawJSON(), &root)
+	e := map[string]any{"response_keys": []string{}, "data_keys": []string{}, "request_id": "absent", "task_id": "absent", "estimated_time": "absent", "sensitive_values_redacted": true}
+	for k := range root {
+		e["response_keys"] = append(e["response_keys"].([]string), k)
+	}
+	var data map[string]json.RawMessage
+	_ = json.Unmarshal(root["data"], &data)
+	for k := range data {
+		e["data_keys"] = append(e["data_keys"].([]string), k)
+	}
+	e["nested_data_keys"] = nestedDataKeys(root)
+	e["markers"] = envelopeMarkers(root)
+	for _, k := range []string{"requestId", "request_id"} {
+		if _, ok := root[k]; ok {
+			e["request_id"] = "redacted_present"
+		}
+	}
+	for _, k := range []string{"taskId", "task_id"} {
+		if _, ok := root[k]; ok {
+			e["task_id"] = "redacted_present"
+		}
+	}
+	for _, k := range []string{"estimatedTime", "estimated_time"} {
+		if _, ok := root[k]; ok {
+			e["estimated_time"] = "redacted_present"
+		}
+	}
+	return e
+}
+
+func latestContactsEvidence(result infoflow.LatestContactsResult, includeRaw bool) map[string]any {
+	e := map[string]any{"method": "sdk_public_personal_latest_contacts", "contact_count": len(result.Contacts), "text_present": result.Text != ""}
+	if includeRaw {
+		e["latest_contacts_raw_response"] = latestContactsRawResponse(result.RawPages)
+	}
+	return e
+}
+
+func authListPrecheckEvidence(result infoflow.PersonalRawResult) map[string]any {
+	var root any
+	_ = json.Unmarshal(result.Data, &root)
+	count, active, permission := 0, false, false
+	var walk func(any)
+	walk = func(value any) {
+		switch node := value.(type) {
+		case map[string]any:
+			instancePresent := false
+			for key, child := range node {
+				if strings.EqualFold(key, "instanceId") || strings.EqualFold(key, "instance_id") {
+					instancePresent = strings.TrimSpace(fmt.Sprint(child)) != ""
+				}
+				if strings.EqualFold(key, "status") && strings.EqualFold(strings.TrimSpace(fmt.Sprint(child)), "active") {
+					active = true
+				}
+				if strings.EqualFold(key, "permissions") && child != nil {
+					permission = true
+				}
+				walk(child)
+			}
+			if instancePresent {
+				count++
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	evidence := map[string]any{
+		"method":                     "sdk_public_personal_auth_list",
+		"classification":             "redacted_list_or_empty",
+		"authorization_record_count": count,
+		"active_record_present":      active,
+		"permissions_field_present":  permission,
+		"http_status":                "2xx_success_not_exposed_by_public_result",
+		"sensitive_values_redacted":  true,
+	}
+	envelope := personalEnvelopeEvidence(result)
+	evidence["response_envelope"] = envelope
+	evidence["request_id_present"] = envelope["request_id"] == "redacted_present"
+	return evidence
+}
+
+func authListRequestShape(env environment) map[string]any {
+	identity := "Ugate-Token"
+	if strings.TrimSpace(env.robot2cToken) != "" {
+		identity = "Robot2c-Token"
+	}
+	return map[string]any{
+		"method":       "GET",
+		"path":         "/robot2c/auth/list",
+		"query_fields": []string{"instanceId"},
+		"header_names": map[string]any{
+			"Content-Type":  false,
+			"Authorization": true,
+			"Robot2c-Token": identity == "Robot2c-Token",
+			"Ugate-Token":   identity == "Ugate-Token",
+		},
+		"identity_header":           identity,
+		"query_values_redacted":     true,
+		"sensitive_values_redacted": true,
+	}
+}
+
+func latestContactsRawResponse(pages []json.RawMessage) string {
+	if len(pages) == 0 {
+		return ""
+	}
+	return string(pages[0])
+}
+
+func ugateDirectEvidence(classification string) map[string]any {
+	return map[string]any{"method": "ugate_direct_workflow", "classification": classification, "identity_mode": "ugate_token_only", "identity_header": "Ugate-Token", "robot2c_header_present": false, "ugate_header_present": true, "credential_origin": "local_cache.token_or_explicit", "sensitive_values_redacted": true}
+}
+
+func runPersonalMessageWorkflow(ctx context.Context, client *infoflow.Client, env environment, now func() time.Time) (string, string, map[string]any) {
+	workflow := map[string]any{"method": "sdk_public_personal_message_workflow", "sensitive_values_redacted": true}
+	trace := newWorkflowTrace(now())
+	if existingAuthPrecleanupAllowed(env) {
+		trace.mark("existing_auth_precleanup.request", time.Now())
+		oldClient, clientErr := infoflow.NewClient(infoflow.Config{AppKey: env.appKey, AppSecret: env.appSecret, HTTPClient: capturedWorkflowHTTPClient(env.interval, trace), Personal: infoflow.PersonalConfig{Robot2CToken: env.existingRobot2CToken}})
+		if clientErr != nil {
+			workflow["classification"] = "existing_auth_precleanup_client_failed"
+			workflow["workflow_trace"] = trace.snapshot()
+			return "blocked", "not_needed_no_resource_created", workflow
+		}
+		if _, clientErr = oldClient.Personal.Auth.Revoke(ctx, infoflow.PersonalRevokeRequest{User: env.userID, InstanceID: env.personalInstanceID}); clientErr != nil {
+			workflow["classification"] = "existing_auth_precleanup_failed"
+			workflow["workflow_trace"] = trace.snapshot()
+			return "blocked", "cleanup_failed_needs_owner_attention", workflow
+		}
+		// Give revocation at least the configured 500ms serial interval to
+		// propagate, then make one read-only request with the old token. A
+		// rejection is the only accepted proof that the old authorization is no
+		// longer usable; a successful read blocks the new grant and is never
+		// retried.
+		time.Sleep(env.interval)
+		trace.mark("existing_auth_precleanup.verify.request", time.Now())
+		_, verifyErr := oldClient.Personal.IM.Message.GetLatestContacts(ctx, infoflow.LatestContactsRequest{Limit: 1, MaxPages: 1, IncludeRaw: false})
+		trace.mark("existing_auth_precleanup.verify.response", time.Now())
+		if verifyErr == nil {
+			workflow["classification"] = "existing_auth_precleanup_verification_failed"
+			workflow["old_token_still_usable"] = true
+			workflow["workflow_trace"] = trace.snapshot()
+			return "blocked", "cleanup_failed_needs_owner_attention", workflow
+		}
+		workflow["old_token_still_usable"] = false
+		trace.mark("existing_auth_precleanup.response", time.Now())
+	}
+	newClient, grantSession, grantDispatcher, err := grantAuthSuccessClientWithTrace(ctx, client, env, trace)
+	if err != nil {
+		classification, cleanup := grantWorkflowFailure(err)
+		workflow["classification"] = classification
+		workflow["acknowledgement_accepted"] = classification != "platform_resource_or_permission"
+		workflow["wait_entered"] = classification == "auth_success_not_observed"
+		workflow["diagnostics"] = platformDiagnosticEvidence(err)
+		workflow["workflow_trace"] = trace.snapshot()
+		return "blocked", cleanup, workflow
+	}
+	defer func() { _ = grantSession.Disconnect(context.Background()) }()
+	latest, err := newClient.Personal.IM.Message.GetLatestContacts(ctx, infoflow.LatestContactsRequest{Limit: 20, MaxPages: 5, IncludeRaw: false})
+	if err != nil {
+		workflow["classification"] = "latest_contacts_failed"
+		workflow["workflow_trace"] = trace.snapshot()
+		return "blocked", revokeWorkflowToken(newClient, env, workflow), workflow
+	}
+	workflow["latest_contact_count"] = len(latest.Contacts)
+	end := now().UnixMilli()
+	body := map[string]any{"chatId": strconv.FormatInt(env.groupID, 10), "chatType": 2, "startTime": end - int64(time.Hour/time.Millisecond), "endTime": end}
+	status, evidence := runSummaryOnExistingSession(ctx, grantSession, grantDispatcher, trace, env.summaryTimeout, "event.message_summary_result", "sdk_public_personal_create_summary", "/im/robot/summary", body, env.correlationDiagnostics, func() (infoflow.SummaryResult, error) {
+		return newClient.Personal.IM.Message.CreateSummary(ctx, infoflow.CreateSummaryRequest{ChatID: strconv.FormatInt(env.groupID, 10), ChatType: "2", StartTime: end - int64(time.Hour/time.Millisecond), EndTime: end})
+	})
+	if status != "passed" {
+		workflow["classification"] = evidence["classification"]
+		workflow["workflow_trace"] = trace.snapshot()
+		return "blocked", revokeWorkflowToken(newClient, env, workflow), workflow
+	}
+	importBody := map[string]any{"startQueryTime": strconv.FormatInt(end-int64(time.Hour/time.Millisecond), 10), "endQueryTime": strconv.FormatInt(end, 10)}
+	status, evidence = runSummaryOnExistingSession(ctx, grantSession, grantDispatcher, trace, env.summaryTimeout, "event.important_msg_summary_result", "sdk_public_personal_import_summary", "/im/importMsgSummary", importBody, env.correlationDiagnostics, func() (infoflow.SummaryResult, error) {
+		return newClient.Personal.IM.Message.ImportSummary(ctx, infoflow.ImportSummaryRequest{StartQueryTime: end - int64(time.Hour/time.Millisecond), EndQueryTime: end})
+	})
+	if status != "passed" {
+		workflow["classification"] = evidence["classification"]
+		workflow["workflow_trace"] = trace.snapshot()
+		return "blocked", revokeWorkflowToken(newClient, env, workflow), workflow
+	}
+	if cleanup := revokeWorkflowToken(newClient, env, workflow); cleanup != "completed" {
+		workflow["classification"] = "revoke_failed"
+		workflow["workflow_trace"] = trace.snapshot()
+		return "blocked", cleanup, workflow
+	}
+	workflow["classification"] = "workflow_complete"
+	workflow["revoke_status"] = "completed"
+	workflow["workflow_trace"] = trace.snapshot()
+	return "passed", "completed", workflow
+}
+
+func revokeWorkflowToken(client *infoflow.Client, env environment, workflow map[string]any) string {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := client.Personal.Auth.Revoke(cleanupCtx, infoflow.PersonalRevokeRequest{User: env.userID, InstanceID: env.personalInstanceID})
+	if err != nil {
+		workflow["revoke_diagnostics"] = platformDiagnosticEvidence(err)
+		return "cleanup_failed_needs_owner_attention"
+	}
+	workflow["revoke_status"] = "completed"
+	return "completed"
+}
+
+func grantWorkflowFailure(err error) (string, string) {
+	var alreadyGranted *authAlreadyGrantedError
+	if errors.As(err, &alreadyGranted) {
+		return "authorized_no_new_event", "not_needed_no_new_resource"
+	}
+	var business *sdkerrors.BusinessError
+	if errors.As(err, &business) && business.Code == "52005" {
+		return "platform_resource_or_permission", "not_needed_no_resource_created"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "auth_success_not_observed", "manual_owner_cleanup_required"
+	}
+	var rejected *authRejectedError
+	if errors.As(err, &rejected) {
+		return "auth_rejected", "not_needed_no_resource_created"
+	}
+	return "auth_success_not_observed", "manual_owner_cleanup_required"
+}
+
+type authAlreadyGrantedError struct{}
+
+func (e *authAlreadyGrantedError) Error() string {
+	return "authorization already granted; no new auth_success event"
+}
+
+type authRejectedError struct{}
+
+func (e *authRejectedError) Error() string { return "auth_rejected event observed" }
+
+// runPersonalUGateCalendarMeeting is intentionally a single-process suite. It
+// keeps the event id in memory, so get/update/delete and the follow-up meeting
+// fetches can never accidentally target a credential or an owner-provided id
+// from the result ledger. Mutations are opt-in; read-only calls still provide
+// useful coverage when the gate is closed.
+func runPersonalUGateCalendarMeeting(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	operations := map[string]string{}
+	var diagnostics map[string]any
+	set := func(name, state string) { operations[name] = state }
+	recordError := func(err error) {
+		if err != nil {
+			diagnostics = platformDiagnosticEvidence(err)
+		}
+	}
+	finish := func(status, cleanup, classification string) result {
+		r.Status, r.CleanupStatus = status, cleanup
+		r.Evidence = map[string]any{"method": "sdk_public_personal_ugate_calendar_meeting_suite", "operations": operations, "classification": classification, "sensitive_values_redacted": true}
+		if diagnostics != nil {
+			r.Evidence["diagnostics"] = diagnostics
+		}
+		return r
+	}
+	if strings.TrimSpace(env.ugateToken) == "" {
+		return finish("blocked", "not_required", "missing_ugate_token")
+	}
+	if strings.TrimSpace(env.safeCalendarUser) == "" && !env.artifactOnly {
+		return finish("blocked", "not_required", "missing_safe_calendar_user")
+	}
+	if env.artifactOnly {
+		return runPersonalMeetingArtifactOnly(ctx, client, env, c, now)
+	}
+
+	// A bounded UTC window is stable enough for both list endpoints and avoids
+	// putting any owner-controlled text in request or result diagnostics.
+	end := now().Add(2 * time.Hour)
+	begin := now().Add(-time.Hour)
+	// Personal calendar/meeting endpoints use Unix seconds (10 digits), unlike
+	// the millisecond timestamps used by several IM endpoints in this adapter.
+	windowStart, windowEnd := begin.Unix(), end.Unix()
+	eventID := ""
+	callEventID := ""
+	if env.allowCalendarMutation {
+		body := personalSmokeEventBody(env.safeCalendarUser, begin, end)
+		created, err := client.Personal.Calendar.CreateEvent(ctx, infoflow.CalendarRequest{Body: body})
+		if err != nil {
+			recordError(err)
+			set("calendar.create", "failed")
+			return finish("failed", "cleanup_not_required", "calendar_create_failed")
+		}
+		set("calendar.create", "passed")
+		eventID = personalEventID(created.Data)
+		if eventID == "" {
+			set("calendar.create_event_discovery", "blocked_missing_event")
+			return finish("blocked", "cleanup_manual_owner_attention", "created_event_id_not_observed")
+		}
+
+		if _, err := client.Personal.Calendar.GetEvent(ctx, infoflow.CalendarRequest{EventID: eventID}); err != nil {
+			recordError(err)
+			set("calendar.get", "failed")
+		} else {
+			set("calendar.get", "passed")
+		}
+		if _, err := client.Personal.Calendar.UpdateEvent(ctx, infoflow.CalendarRequest{EventID: eventID, Body: map[string]any{"subject": "InfoFlow SDK personal smoke updated"}}); err != nil {
+			recordError(err)
+			set("calendar.update", "failed")
+		} else {
+			set("calendar.update", "passed")
+		}
+		if _, err := client.Personal.Calendar.DeleteEvent(ctx, infoflow.CalendarRequest{EventID: eventID}); err != nil {
+			recordError(err)
+			set("calendar.delete", "failed")
+		} else {
+			set("calendar.delete", "passed")
+		}
+	} else {
+		set("calendar.create", "skipped_mutation_gate")
+		set("calendar.get", "skipped_mutation_gate")
+		set("calendar.update", "skipped_mutation_gate")
+		set("calendar.delete", "skipped_mutation_gate")
+	}
+
+	freeBusy := infoflow.FreeBusyRequest{StartTime: windowStart, EndTime: windowEnd, Emails: []string{env.safeCalendarUser}}
+	if _, err := client.Personal.Calendar.GetFreeBusy(ctx, freeBusy); err != nil {
+		recordError(err)
+		set("calendar.free_busy", "failed")
+	} else {
+		set("calendar.free_busy", "passed")
+	}
+	if _, err := client.Personal.Calendar.QuerySchedule(ctx, freeBusy); err != nil {
+		recordError(err)
+		set("calendar.query_schedule", "failed")
+	} else {
+		set("calendar.query_schedule", "passed")
+	}
+	meetingWindow := infoflow.MeetingListRequest{BeginTime: windowStart, EndTime: windowEnd, TimeZone: "8", PageSize: 20, PageNumber: 1, ShowEnd: true}
+	if out, err := client.Personal.Calendar.QueryMyMeetingDetail(ctx, meetingWindow); err != nil {
+		recordError(err)
+		set("calendar.query_my_meeting_detail", "failed")
+	} else {
+		set("calendar.query_my_meeting_detail", "passed")
+		if eventID == "" {
+			eventID = personalEventID(out.Data)
+		}
+	}
+	if env.allowCalendarMutation {
+		if strings.TrimSpace(env.meetingInvitee) == "" {
+			set("meeting.call", "blocked_missing_invitee")
+		} else if callOut, err := client.Personal.Meeting.CallMeeting(ctx, infoflow.CallMeetingRequest{Subject: "InfoFlow SDK personal smoke", InviteUsers: []string{env.meetingInvitee}, StartRecord: true, StartAIGC: true}); err != nil {
+			recordError(err)
+			set("meeting.call", "failed")
+		} else {
+			set("meeting.call", "passed")
+			callEventID = personalEventID(callOut.Data)
+		}
+	} else {
+		set("meeting.call", "skipped_mutation_gate")
+	}
+	if out, err := client.Personal.Meeting.ListMeetings(ctx, meetingWindow); err != nil {
+		recordError(err)
+		set("meeting.list", "failed")
+	} else {
+		set("meeting.list", "passed")
+		if eventID == "" {
+			eventID = personalEventID(out.Data)
+		}
+	}
+	if callEventID != "" {
+		eventID = callEventID
+	}
+	if env.allowCalendarMutation && !meetingEndReached(env) {
+		set("meeting.await_end", "awaiting_meeting_end")
+		set("meeting.fetch_event_artifacts", "not_run_meeting_end_pending")
+		set("meeting.fetch_asr", "not_run_meeting_end_pending")
+		set("meeting.fetch_aigc", "not_run_meeting_end_pending")
+		set("meeting.fetch_link", "not_run_meeting_end_pending")
+	} else if eventID == "" {
+		set("meeting.fetch_event_artifacts", "blocked_missing_event")
+	} else {
+		if _, err := client.Personal.Meeting.FetchASR(ctx, eventID); err != nil {
+			recordError(err)
+			set("meeting.fetch_asr", artifactFetchState(err))
+		} else {
+			set("meeting.fetch_asr", "passed")
+		}
+		if _, err := client.Personal.Meeting.FetchAIGC(ctx, eventID); err != nil {
+			recordError(err)
+			set("meeting.fetch_aigc", artifactFetchState(err))
+		} else {
+			set("meeting.fetch_aigc", "passed")
+		}
+		if _, err := client.Personal.Meeting.FetchLinkInfo(ctx, eventID); err != nil {
+			recordError(err)
+			set("meeting.fetch_link", artifactFetchState(err))
+		} else {
+			set("meeting.fetch_link", "passed")
+		}
+	}
+
+	for _, state := range operations {
+		if state == "failed" {
+			return finish("failed", "completed", "one_or_more_routes_failed")
+		}
+	}
+	if !env.allowCalendarMutation {
+		return finish("blocked", "not_required", "mutation_gate_required")
+	}
+	if operations["meeting.await_end"] == "awaiting_meeting_end" {
+		return finish("blocked", "completed", "awaiting_meeting_end")
+	}
+	if operations["meeting.fetch_event_artifacts"] == "blocked_missing_event" {
+		return finish("blocked", "completed", "event_not_observed")
+	}
+	for _, name := range []string{"meeting.fetch_asr", "meeting.fetch_aigc", "meeting.fetch_link"} {
+		if operations[name] == "blocked_artifact_not_ready" {
+			return finish("blocked", "completed", "artifact_not_ready")
+		}
+	}
+	return finish("passed", "completed", "suite_completed")
+}
+
+func artifactFetchState(err error) string {
+	var httpErr *sdkerrors.HTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusNotImplemented) {
+		return "blocked_artifact_not_ready"
+	}
+	var business *sdkerrors.BusinessError
+	if errors.As(err, &business) && (strings.TrimSpace(business.Code) == "404" || strings.TrimSpace(business.Code) == "501") {
+		return "blocked_artifact_not_ready"
+	}
+	return "failed"
+}
+
+// runPersonalMeetingArtifactOnly is the post-owner-end continuation path. It
+// performs exactly one bounded meeting-list read followed by artifact reads;
+// it never creates, updates, deletes, or calls a meeting.
+func runPersonalMeetingArtifactOnly(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "awaiting_meeting_end")
+	operations := map[string]string{"calendar.mutations": "not_run_artifact_only", "meeting.call": "not_run_artifact_only"}
+	var diagnostics map[string]any
+	finish := func(status, classification string) result {
+		r.Status, r.CleanupStatus = status, "not_required"
+		r.Evidence = map[string]any{"method": "sdk_public_personal_meeting_artifact_only", "artifact_only": true, "operations": operations, "classification": classification, "sensitive_values_redacted": true}
+		if diagnostics != nil {
+			r.Evidence["diagnostics"] = diagnostics
+		}
+		return r
+	}
+	if strings.TrimSpace(env.ugateToken) == "" {
+		return finish("blocked", "missing_ugate_token")
+	}
+	if !meetingEndReached(env) {
+		operations["meeting.await_end"] = "awaiting_meeting_end"
+		operations["meeting.list"] = "not_run_meeting_end_pending"
+		operations["meeting.fetch_asr"] = "not_run_meeting_end_pending"
+		operations["meeting.fetch_aigc"] = "not_run_meeting_end_pending"
+		operations["meeting.fetch_link"] = "not_run_meeting_end_pending"
+		return finish("blocked", "awaiting_meeting_end")
+	}
+	end := now().Add(2 * time.Hour)
+	begin := now().Add(-time.Hour)
+	window := infoflow.MeetingListRequest{BeginTime: begin.Unix(), EndTime: end.Unix(), TimeZone: "8", PageSize: 20, PageNumber: 1, ShowEnd: true}
+	out, err := client.Personal.Meeting.ListMeetings(ctx, window)
+	if err != nil {
+		diagnostics = platformDiagnosticEvidence(err)
+		operations["meeting.list"] = "failed"
+		return finish("failed", "meeting_list_failed")
+	}
+	operations["meeting.list"] = "passed"
+	eventID := personalLatestEventID(out.Data)
+	if eventID == "" {
+		operations["meeting.fetch_event_artifacts"] = "blocked_missing_event"
+		return finish("blocked", "event_not_observed")
+	}
+	fetches := []struct {
+		name string
+		call func() (infoflow.PersonalRawResult, error)
+	}{
+		{"meeting.fetch_asr", func() (infoflow.PersonalRawResult, error) { return client.Personal.Meeting.FetchASR(ctx, eventID) }},
+		{"meeting.fetch_aigc", func() (infoflow.PersonalRawResult, error) { return client.Personal.Meeting.FetchAIGC(ctx, eventID) }},
+		{"meeting.fetch_link", func() (infoflow.PersonalRawResult, error) { return client.Personal.Meeting.FetchLinkInfo(ctx, eventID) }},
+	}
+	for _, item := range fetches {
+		name, fetch := item.name, item.call
+		if _, callErr := fetch(); callErr != nil {
+			diagnostics = platformDiagnosticEvidence(callErr)
+			operations[name] = artifactFetchState(callErr)
+		} else {
+			operations[name] = "passed"
+		}
+	}
+	for _, name := range []string{"meeting.fetch_asr", "meeting.fetch_aigc", "meeting.fetch_link"} {
+		if operations[name] == "failed" {
+			return finish("failed", "artifact_fetch_failed")
+		}
+		if operations[name] == "blocked_artifact_not_ready" {
+			return finish("blocked", "artifact_not_ready")
+		}
+	}
+	return finish("passed", "artifact_only_completed")
+}
+
+func personalLatestEventID(raw json.RawMessage) string {
+	ids := make([]string, 0)
+	var walk func(any)
+	walk = func(value any) {
+		switch node := value.(type) {
+		case map[string]any:
+			if id, ok := node["eventId"].(string); ok && strings.TrimSpace(id) != "" {
+				ids = append(ids, strings.TrimSpace(id))
+			}
+			if id, ok := node["event_id"].(string); ok && strings.TrimSpace(id) != "" {
+				ids = append(ids, strings.TrimSpace(id))
+			}
+			keys := make([]string, 0, len(node))
+			for key := range node {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				walk(node[key])
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	walk(value)
+	seen := make(map[string]struct{}, len(ids))
+	unique := ids[:0]
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return ""
+	}
+	return unique[len(unique)-1]
+}
+
+func personalSmokeEventBody(attendee string, start, end time.Time) map[string]any {
+	return map[string]any{
+		"subject": "InfoFlow SDK personal smoke",
+		"start":   start.Unix(),
+		"end":     end.Unix(),
+		"type":    0, "startTimeZone": "Asia/Shanghai", "endTimeZone": "Asia/Shanghai", "allDay": false,
+		"attendees":   []any{map[string]any{"email": attendee}},
+		"reminderSet": true, "reminderMinutesBeforeStart": 5,
+		"body": "InfoFlow SDK personal smoke", "bodyType": "Text",
+		"location": "远程会议", "conference": map[string]any{"bzType": 0},
+	}
+}
+
+// personalEventID walks only JSON object keys that are conventionally used by
+// the personal calendar/meeting envelopes. It never copies the discovered id
+// into result evidence, and therefore cannot leak it through the adapter.
+func personalEventID(raw json.RawMessage) string {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	var walk func(any) string
+	walk = func(v any) string {
+		switch node := v.(type) {
+		case map[string]any:
+			for _, key := range []string{"eventId", "event_id"} {
+				if id, ok := node[key].(string); ok && strings.TrimSpace(id) != "" {
+					return strings.TrimSpace(id)
+				}
+			}
+			for _, child := range node {
+				if id := walk(child); id != "" {
+					return id
+				}
+			}
+		case []any:
+			for _, child := range node {
+				if id := walk(child); id != "" {
+					return id
+				}
+			}
+		}
+		return ""
+	}
+	return walk(value)
+}
+
+func meetingEndSignalValue(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "done", "ended", "complete", "completed":
+		return true
+	default:
+		return false
+	}
+}
+
+// meetingEndReached never invents an automatic completion. With no explicit
+// signal and no configured wait budget it returns false immediately, leaving
+// the suite in awaiting_meeting_end so an owner/controller can resume it.
+func meetingEndReached(env environment) bool {
+	if env.meetingEndSignaled {
+		return true
+	}
+	checkFile := func() bool {
+		if strings.TrimSpace(env.meetingEndSignalFile) == "" {
+			return false
+		}
+		if info, err := os.Stat(filepath.Clean(env.meetingEndSignalFile)); err == nil {
+			if info.IsDir() {
+				return false
+			}
+			data, readErr := os.ReadFile(env.meetingEndSignalFile)
+			return readErr == nil && (len(strings.TrimSpace(string(data))) == 0 || meetingEndSignalValue(string(data)))
+		}
+		return false
+	}
+	if checkFile() {
+		return true
+	}
+	if env.meetingEndTimeout <= 0 {
+		return false
+	}
+	deadline := time.Now().Add(env.meetingEndTimeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(minimumInterval)
+		if checkFile() {
+			return true
+		}
+	}
+	return false
+}
+
+func readEnvironment(getenv func(string) string) (environment, error) {
+	env := environment{appKey: strings.TrimSpace(getenv("INFOFLOW_APP_KEY")), appSecret: strings.TrimSpace(getenv("INFOFLOW_APP_SECRET")), runID: strings.TrimSpace(getenv("INFOFLOW_SMOKE_RUN_ID"))}
+	if env.appKey == "" {
+		env.appKey = strings.TrimSpace(getenv("INFOFLOW_APP_ID"))
+	}
+	if env.appKey == "" || env.appSecret == "" || env.runID == "" {
+		return environment{}, errors.New("required safe-online environment is absent")
+	}
+	env.userID = strings.TrimSpace(getenv("INFOFLOW_TEST_USER"))
+	// The shared safe-online configuration uses INFOFLOW_TEST_USER as the
+	// disposable group owner when no explicit owner is supplied. Group APIs
+	// require an email, while the shared fixture may hold the local-part.
+	env.groupOwner = emailValue(getenv("INFOFLOW_SMOKE_GROUP_OWNER"))
+	if env.groupOwner == "" {
+		env.groupOwner = emailValue(env.userID)
+	}
+	env.groupID = positiveID(getenv("INFOFLOW_TEST_GROUP_ID"))
+	if env.groupID == 0 {
+		env.groupID = positiveID(getenv("INFOFLOW_TEST_GROUP"))
+	}
+	env.historyGroup = positiveID(getenv("INFOFLOW_HISTORY_GROUP_ID"))
+	if env.historyGroup == 0 {
+		env.historyGroup = env.groupID
+	}
+	env.safeMember = emailValue(getenv("INFOFLOW_SMOKE_SAFE_MEMBER"))
+	if env.safeMember == "" {
+		env.safeMember = emailValue(getenv("INFOFLOW_TEST_MEMBER"))
+	}
+	if env.safeMember == "" {
+		env.safeMember = defaultSafeMember
+	}
+	env.menuMainKey = strings.TrimSpace(getenv("INFOFLOW_SMOKE_MENU_MAIN_KEY"))
+	if env.menuMainKey == "" {
+		env.menuMainKey = defaultMenuMainKey
+	}
+	env.agentID = agentID(getenv)
+	seconds := strings.TrimSpace(getenv("INFOFLOW_SMOKE_REQUEST_INTERVAL_SECONDS"))
+	if seconds == "" {
+		seconds = "0.5"
+	}
+	v, err := strconv.ParseFloat(seconds, 64)
+	if err != nil || v < 0.5 {
+		return environment{}, errors.New("interval must be at least 0.5 seconds")
+	}
+	env.interval = time.Duration(v * float64(time.Second))
+	env.resumeAfter = strings.TrimSpace(getenv("INFOFLOW_SMOKE_GROUP_RESUME_AFTER"))
+	// Continuation creates a new disposable group after a failed lease. Keep it
+	// opt-in so the default safe-online invocation always performs one group
+	// workflow and one final cleanup attempt only.
+	env.allowGroupContinuation = strings.TrimSpace(getenv("INFOFLOW_SMOKE_ALLOW_GROUP_CONTINUATION")) == "1"
+	env.robot2cToken = strings.TrimSpace(getenv("ROBOT2C_TOKEN"))
+	if env.robot2cToken == "" {
+		env.robot2cToken = strings.TrimSpace(getenv("GRAY_ROBOT2C_TOKEN"))
+	}
+	env.ugateToken = strings.TrimSpace(getenv("UGATE_TOKEN"))
+	if env.ugateToken == "" {
+		env.ugateToken = strings.TrimSpace(getenv("INFOFLOW_UGATE_TOKEN"))
+	}
+	env.personalInstanceID = strings.TrimSpace(getenv("INFOFLOW_SMOKE_PERSONAL_INSTANCE_ID"))
+	if env.personalInstanceID == "" {
+		env.personalInstanceID = strings.TrimSpace(getenv("INFOFLOW_ROBOT2C_INSTANCE_ID"))
+	}
+	env.personalPermission = strings.TrimSpace(getenv("INFOFLOW_SMOKE_PERSONAL_PERMISSION"))
+	if env.personalPermission == "" {
+		env.personalPermission = "infoflow:im:message:read"
+	}
+	// Existing authorization cleanup is deliberately isolated from the normal
+	// Robot2C token and disabled unless both an explicit gate and an independent
+	// old-token input are present. It is never inferred from Node/.env files.
+	env.allowExistingAuthPrecleanup = strings.TrimSpace(getenv("INFOFLOW_SMOKE_ALLOW_EXISTING_AUTH_PRECLEANUP")) == "1"
+	env.existingRobot2CToken = strings.TrimSpace(getenv("INFOFLOW_SMOKE_EXISTING_ROBOT2C_TOKEN"))
+	env.safeCalendarUser = emailValue(getenv("INFOFLOW_SAFE_CALENDAR_USER"))
+	if env.safeCalendarUser == "" {
+		env.safeCalendarUser = emailValue(getenv("INFOFLOW_TEST_MEMBER"))
+	}
+	env.meetingInvitee = emailValue(getenv("INFOFLOW_PERSONAL_MEETING_INVITEE"))
+	if env.meetingInvitee == "" {
+		env.meetingInvitee = emailValue(getenv("INFOFLOW_TEST_MEMBER"))
+	}
+	env.allowCalendarMutation = strings.TrimSpace(getenv("INFOFLOW_ALLOW_PERSONAL_CALENDAR_MUTATION")) == "1"
+	timeoutSeconds := strings.TrimSpace(getenv("INFOFLOW_SMOKE_SUMMARY_TIMEOUT_SECONDS"))
+	if timeoutSeconds == "" {
+		timeoutSeconds = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SUMMARY_EVENT_TIMEOUT_SECONDS"))
+	}
+	if timeoutSeconds == "" {
+		timeoutSeconds = strings.TrimSpace(getenv("INFOFLOW_SMOKE_ASYNC_EVENT_TIMEOUT_SECONDS"))
+	}
+	if timeoutSeconds == "" {
+		timeoutSeconds = "600"
+	}
+	timeout, timeoutErr := strconv.ParseFloat(timeoutSeconds, 64)
+	if timeoutErr != nil || timeout <= 0 {
+		return environment{}, errors.New("summary timeout must be positive")
+	}
+	if timeout > 600 {
+		timeout = 600
+	}
+	env.summaryTimeout = time.Duration(timeout * float64(time.Second))
+	env.artifactOnly = strings.TrimSpace(getenv("INFOFLOW_PERSONAL_MEETING_ARTIFACT_ONLY")) == "1"
+	env.includeRawResponse = strings.TrimSpace(getenv("INFOFLOW_SMOKE_INCLUDE_RAW_RESPONSE")) == "1"
+	env.correlationDiagnostics = strings.TrimSpace(getenv("INFOFLOW_SMOKE_CORRELATION_DIAGNOSTICS")) == "1"
+	env.meetingEndSignalFile = strings.TrimSpace(getenv("INFOFLOW_PERSONAL_MEETING_END_SIGNAL_FILE"))
+	env.meetingEndSignaled = meetingEndSignalValue(getenv("INFOFLOW_PERSONAL_MEETING_END_SIGNAL")) || meetingEndSignalValue(getenv("INFOFLOW_PERSONAL_MEETING_ENDED"))
+	meetingEndSeconds := strings.TrimSpace(getenv("INFOFLOW_PERSONAL_MEETING_END_TIMEOUT_SECONDS"))
+	if meetingEndSeconds == "" {
+		meetingEndSeconds = "900"
+	}
+	if meetingEndSeconds != "" {
+		seconds, parseErr := strconv.ParseFloat(meetingEndSeconds, 64)
+		if parseErr != nil || seconds < 0 {
+			return environment{}, errors.New("meeting end timeout must not be negative")
+		}
+		env.meetingEndTimeout = time.Duration(seconds * float64(time.Second))
+	}
+	return env, nil
+}
+
+func (env environment) hasPersonalIdentity() bool {
+	return env.personalInstanceID != "" && (env.robot2cToken != "" || env.ugateToken != "")
+}
+
+// Read-only auth.list may use the SDK's local UGate cache when no explicit
+// token is supplied. Mutation-capable workflows intentionally keep the
+// stricter explicit-token predicate above.
+func (env environment) hasPersonalIdentityReadOnly() bool {
+	return env.personalInstanceID != "" && (env.robot2cToken != "" || env.ugateToken != "" || localUGateCachePresent())
+}
+
+func localUGateCachePresent() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	matches, err := filepath.Glob(filepath.Join(home, ".config", "uuap", ".eac_ugate_token_*"))
+	return err == nil && len(matches) > 0
+}
+
+func personalGrantClosed(result infoflow.PersonalRawResult) bool {
+	var data struct {
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal(result.Data, &data)
+	return strings.EqualFold(strings.TrimSpace(data.Status), "closed")
+}
+
+// asyncEventMarker is supplied only by a controller that observed the SDK
+// event router. An HTTP acknowledgement is deliberately insufficient evidence
+// for either summary API.
+type asyncEventMarker struct {
+	EventType   string `json:"event_type"`
+	Correlation string `json:"correlation"`
+	Outcome     string `json:"outcome"`
+}
+
+func summaryEventEvidence(getenv func(string) string, eventType string, out infoflow.SummaryResult, method string) (string, map[string]any) {
+	correlation := out.RequestID
+	if correlation == "" {
+		correlation = out.TaskID
+	}
+	evidence := map[string]any{"method": method, "event_type": eventType, "correlation_present": correlation != "", "sensitive_values_redacted": true}
+	var marker asyncEventMarker
+	if correlation == "" || json.Unmarshal([]byte(getenv("INFOFLOW_SMOKE_ASYNC_EVENT_MARKER")), &marker) != nil || marker.EventType != eventType || marker.Correlation != correlation || marker.Outcome != "success" {
+		evidence["classification"] = "event_not_observed"
+		return "blocked", evidence
+	}
+	evidence["classification"] = "event_success_observed"
+	return "passed", evidence
+}
+
+// runSummaryWithWebSocket starts a real SDK WebSocket session before issuing
+// the asynchronous summary request. The event handler is installed first so
+// a fast platform response cannot race registration. The session is always
+// disconnected before returning; workflow sessions enable AutoRegister so
+// the platform switches callback mode before waiting for terminal events.
+func runSummaryWithWebSocket(ctx context.Context, client *infoflow.Client, timeout time.Duration, eventType, method, path string, requestBody map[string]any, correlationDiagnostics bool, request func() (infoflow.SummaryResult, error)) (string, map[string]any) {
+	result := evidence(method, "event_not_observed")
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	eventCh, unsubscribe, err := subscribeNormalizedSummaryEvents(client.Events, eventType)
+	if err != nil {
+		result["classification"] = "event_listener_failed"
+		return "blocked", result
+	}
+	defer unsubscribe()
+	enabled := true
+	session, err := client.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &enabled, AutoRegisterDelay: 10 * time.Millisecond})
+	if err != nil {
+		result["classification"] = "websocket_session_failed"
+		return "blocked", result
+	}
+	if err := session.Connect(ctx); err != nil {
+		result["classification"] = "websocket_connect_failed"
+		return "blocked", result
+	}
+	defer func() { _ = session.Disconnect(context.Background()) }()
+	if err := waitRegistrationBounded(ctx, session, timeout); err != nil {
+		return "blocked", map[string]any{"method": method, "classification": "callback_registration_settle_timeout", "sensitive_values_redacted": true}
+	}
+	out, err := request()
+	if err != nil {
+		status, evidence := summaryRequestFailureEvidence(method, err)
+		if correlationDiagnostics {
+			evidence["correlation_diagnostics"] = summaryCorrelationDiagnostics(path, requestBody, diagnosticErrorRaw(err))
+		}
+		return status, evidence
+	}
+	result["ack_envelope"] = rawEnvelopeEvidence(out.RawJSON())
+	if correlationDiagnostics {
+		result["correlation_diagnostics"] = summaryCorrelationDiagnostics(path, requestBody, out.RawJSON())
+	}
+	correlationKind := "request_id"
+	correlation := out.RequestID
+	if eventType == "event.important_msg_summary_result" {
+		correlationKind = "task_id"
+		correlation = out.TaskID
+	}
+	result["correlation_present"] = correlation != ""
+	result["timeout_seconds"] = timeout.Seconds()
+	if correlation == "" {
+		result["classification"] = "correlation_unavailable"
+		result["acknowledgement_accepted"] = true
+		result["wait_entered"] = true
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	observed, err := awaitNormalizedSummaryEvent(waitCtx, eventCh, correlationKind, correlation)
+	if err != nil {
+		if observed.Diagnostics.Code != "" {
+			result["event_result"] = normalizedSummaryEvidence(observed)
+			result["classification"] = "event_failed"
+			return "failed", result
+		}
+		if correlation == "" {
+			result["classification"] = "event_correlation_missing_timeout"
+		} else {
+			result["classification"] = "event_not_observed"
+		}
+		return "blocked", result
+	}
+	result["event_result"] = normalizedSummaryEvidence(observed)
+	result["classification"] = "event_success_observed"
+	if correlation == "" {
+		result["correlation_unavailable"] = true
+	}
+	return "passed", result
+}
+
+// runSummaryOnExistingSession keeps the grant/auth WebSocket alive while the
+// Robot2C-token client performs both summary requests. The session dispatcher
+// is intentionally supplied separately because the token client is rebuilt
+// with a fresh in-memory Robot2c-Token.
+func runSummaryOnExistingSession(ctx context.Context, session *infows.Session, dispatcher *events.Dispatcher, trace *workflowTrace, timeout time.Duration, eventType, method, path string, requestBody map[string]any, correlationDiagnostics bool, request func() (infoflow.SummaryResult, error)) (string, map[string]any) {
+	result := evidence(method, "event_not_observed")
+	if session == nil || dispatcher == nil {
+		result["classification"] = "websocket_session_unavailable"
+		return "blocked", result
+	}
+	if timeout <= 0 || timeout > 600*time.Second {
+		timeout = 600 * time.Second
+	}
+	eventCh, unsubscribe, err := subscribeNormalizedSummaryEvents(dispatcher, eventType, trace)
+	if err != nil {
+		result["classification"] = "event_listener_failed"
+		return "blocked", result
+	}
+	defer unsubscribe()
+	out, err := request()
+	if err != nil {
+		status, evidence := summaryRequestFailureEvidence(method, err)
+		if correlationDiagnostics {
+			evidence["correlation_diagnostics"] = summaryCorrelationDiagnostics(path, requestBody, diagnosticErrorRaw(err))
+		}
+		return status, evidence
+	}
+	result["ack_envelope"] = rawEnvelopeEvidence(out.RawJSON())
+	if correlationDiagnostics {
+		result["correlation_diagnostics"] = summaryCorrelationDiagnostics(path, requestBody, out.RawJSON())
+	}
+	correlationKind := "request_id"
+	correlation := out.RequestID
+	if eventType == "event.important_msg_summary_result" {
+		correlationKind, correlation = "task_id", out.TaskID
+	}
+	result["correlation_present"] = correlation != ""
+	result["timeout_seconds"] = timeout.Seconds()
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	observed, waitErr := awaitNormalizedSummaryEvent(waitCtx, eventCh, correlationKind, correlation)
+	if waitErr != nil {
+		if observed.Diagnostics.Code != "" {
+			result["event_result"] = normalizedSummaryEvidence(observed)
+			result["classification"] = "event_failed"
+			return "failed", result
+		}
+		if correlation == "" {
+			result["classification"] = "event_correlation_missing_timeout"
+		} else {
+			result["classification"] = "event_not_observed"
+		}
+		return "blocked", result
+	}
+	result["event_result"] = normalizedSummaryEvidence(observed)
+	result["classification"] = "event_success_observed"
+	if correlation == "" {
+		result["correlation_unavailable"] = true
+	}
+	return "passed", result
+}
+
+func normalizedSummaryEvidence(observed events.SummaryEventResult) map[string]any {
+	evidence := map[string]any{
+		"event_type":          observed.EventType,
+		"outcome":             observed.Outcome,
+		"correlation_kind":    observed.Correlation.Kind,
+		"correlation_present": observed.Correlation.ID != "",
+		"subject_count":       len(observed.Subjects),
+		"event_count":         len(observed.Events),
+		"text_present":        observed.Text != "",
+		"diagnostics": map[string]any{
+			"code":            observed.Diagnostics.Code,
+			"message":         sanitizeDiagnosticMessage(observed.Diagnostics.Message),
+			"message_present": observed.Diagnostics.Message != "",
+			"log_id_present":  observed.Diagnostics.LogID != "",
+		},
+		"raw_present":               len(observed.RawPayload) != 0,
+		"sensitive_values_redacted": true,
+	}
+	return evidence
+}
+
+func rawEnvelopeEvidence(raw json.RawMessage) map[string]any {
+	var root map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &root)
+	e := map[string]any{"response_keys": []string{}, "data_keys": []string{}, "request_id": "absent", "task_id": "absent", "estimated_time": "absent", "sensitive_values_redacted": true}
+	for k := range root {
+		e["response_keys"] = append(e["response_keys"].([]string), k)
+	}
+	var data map[string]json.RawMessage
+	_ = json.Unmarshal(root["data"], &data)
+	for k := range data {
+		e["data_keys"] = append(e["data_keys"].([]string), k)
+	}
+	e["nested_data_keys"] = nestedDataKeys(root)
+	e["markers"] = envelopeMarkers(root)
+	if envelopeHasAny(root, []string{"requestId", "request_id"}) {
+		e["request_id"] = "redacted_present"
+	}
+	if envelopeHasAny(root, []string{"taskId", "task_id"}) {
+		e["task_id"] = "redacted_present"
+	}
+	if envelopeHasAny(root, []string{"estimatedTime", "estimated_time"}) {
+		e["estimated_time"] = "redacted_present"
+	}
+	return e
+}
+
+func envelopeHasAny(root map[string]json.RawMessage, keys []string) bool {
+	objects := []map[string]json.RawMessage{root}
+	if data, ok := rawObject(root["data"]); ok {
+		objects = append(objects, data)
+		if nested, ok := rawObject(data["data"]); ok {
+			objects = append(objects, nested)
+		}
+	}
+	for _, object := range objects {
+		for _, key := range keys {
+			if _, ok := object[key]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func summaryCorrelationDiagnostics(path string, body map[string]any, raw json.RawMessage) map[string]any {
+	return map[string]any{
+		"path":                      path,
+		"request_body":              summaryDiagnosticBody(body),
+		"response":                  summaryResponseDiagnostics(raw),
+		"sensitive_values_redacted": true,
+	}
+}
+
+func summaryDiagnosticBody(body map[string]any) map[string]any {
+	allowed := map[string]bool{
+		"chatId": true, "chatType": true, "startTime": true, "endTime": true,
+		"startQueryTime": true, "endQueryTime": true, "topicType": true, "intent": true, "unreadType": true,
+	}
+	out := make(map[string]any)
+	for key, value := range body {
+		if !allowed[key] {
+			continue
+		}
+		if key == "intent" {
+			out[key] = truncateDiagnosticMessage(sanitizeDiagnosticMessage(fmt.Sprint(value)))
+		} else {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+func summaryResponseDiagnostics(raw json.RawMessage) map[string]any {
+	var root map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &root)
+	levels := []struct {
+		path   string
+		object map[string]json.RawMessage
+	}{{path: "top", object: root}}
+	if data, ok := rawObject(root["data"]); ok {
+		levels = append(levels, struct {
+			path   string
+			object map[string]json.RawMessage
+		}{path: "data", object: data})
+		if nested, ok := rawObject(data["data"]); ok {
+			levels = append(levels, struct {
+				path   string
+				object map[string]json.RawMessage
+			}{path: "data.data", object: nested})
+		}
+	}
+	markers := make([]map[string]any, 0, len(levels))
+	for _, level := range levels {
+		marker := map[string]any{"path": level.path}
+		setEnvelopeMarker(marker, level.object, "code")
+		setEnvelopeMarker(marker, level.object, "errcode")
+		setEnvelopeMarker(marker, level.object, "errmsg")
+		setEnvelopeMarker(marker, level.object, "message")
+		setEnvelopeMarker(marker, level.object, "msg")
+		markers = append(markers, marker)
+	}
+	return map[string]any{
+		"markers":        markers,
+		"request_id":     summaryValueAtLevels(levels, []string{"requestId", "request_id"}),
+		"task_id":        summaryValueAtLevels(levels, []string{"taskId", "task_id"}),
+		"estimated_time": summaryValueAtLevels(levels, []string{"estimatedTime", "estimated_time"}),
+		"log_id":         summaryValueAtLevels(levels, []string{"logId", "log_id"}),
+	}
+}
+
+func summaryValueAtLevels(levels []struct {
+	path   string
+	object map[string]json.RawMessage
+}, keys []string) string {
+	for _, level := range levels {
+		for _, key := range keys {
+			if value, ok := level.object[key]; ok {
+				return diagnosticEnvelopeValue(value)
+			}
+		}
+	}
+	return "absent"
+}
+
+func diagnosticErrorRaw(err error) json.RawMessage {
+	var business *sdkerrors.BusinessError
+	if errors.As(err, &business) {
+		return business.RawJSON()
+	}
+	var httpErr *sdkerrors.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Body()
+	}
+	var malformed *sdkerrors.MalformedResponseError
+	if errors.As(err, &malformed) {
+		return malformed.RawResponse()
+	}
+	return nil
+}
+
+func rawPageEnvelopeEvidence(pages []json.RawMessage) []map[string]any {
+	out := make([]map[string]any, 0, len(pages))
+	for _, page := range pages {
+		out = append(out, rawEnvelopeEvidence(page))
+	}
+	return out
+}
+
+func keysOfRaw(value map[string]json.RawMessage) []string {
+	out := make([]string, 0, len(value))
+	for k := range value {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func nestedDataKeys(root map[string]json.RawMessage) []string {
+	data, ok := rawObject(root["data"])
+	if !ok {
+		return []string{}
+	}
+	nested, ok := rawObject(data["data"])
+	if !ok {
+		return []string{}
+	}
+	return keysOfRaw(nested)
+}
+
+func rawObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
+		return nil, false
+	}
+	return object, true
+}
+
+func envelopeMarkers(root map[string]json.RawMessage) []map[string]any {
+	levels := []struct {
+		path   string
+		object map[string]json.RawMessage
+	}{
+		{path: "top", object: root},
+	}
+	if data, ok := rawObject(root["data"]); ok {
+		levels = append(levels, struct {
+			path   string
+			object map[string]json.RawMessage
+		}{path: "data", object: data})
+		if nested, ok := rawObject(data["data"]); ok {
+			levels = append(levels, struct {
+				path   string
+				object map[string]json.RawMessage
+			}{path: "data.data", object: nested})
+		}
+	}
+	markers := make([]map[string]any, 0, len(levels))
+	for _, level := range levels {
+		marker := map[string]any{"path": level.path}
+		setEnvelopeMarker(marker, level.object, "code")
+		setEnvelopeMarker(marker, level.object, "errcode")
+		setEnvelopeMarker(marker, level.object, "errmsg")
+		setEnvelopeMarker(marker, level.object, "message")
+		setEnvelopeMarker(marker, level.object, "msg")
+		markers = append(markers, marker)
+	}
+	return markers
+}
+
+func setEnvelopeMarker(marker map[string]any, object map[string]json.RawMessage, key string) {
+	raw, ok := object[key]
+	marker[key+"_present"] = ok
+	if !ok {
+		return
+	}
+	value := diagnosticEnvelopeValue(raw)
+	if key == "errmsg" || key == "message" || key == "msg" {
+		marker[key] = truncateDiagnosticMessage(sanitizeDiagnosticMessage(value))
+	} else {
+		marker[key] = value
+	}
+}
+
+func diagnosticEnvelopeValue(raw json.RawMessage) string {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return "unparseable"
+	}
+	switch typed := value.(type) {
+	case string:
+		return truncateDiagnosticMessage(typed)
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(typed)
+	case nil:
+		return "null"
+	default:
+		return "non_scalar"
+	}
+}
+
+func truncateDiagnosticMessage(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= 160 {
+		return value
+	}
+	return value[:160] + "..."
+}
+
+func summaryRequestFailureEvidence(method string, err error) (string, map[string]any) {
+	evidence := failureEvidence(method, err)
+	evidence["acknowledgement_accepted"] = false
+	evidence["wait_entered"] = false
+	var business *sdkerrors.BusinessError
+	if errors.As(err, &business) && business.Code == "52005" {
+		evidence["classification"] = "platform_resource_or_permission"
+		evidence["acknowledgement_accepted"] = false
+		evidence["wait_entered"] = false
+		return "blocked", evidence
+	}
+	return "failed", evidence
+}
+
+func subscribeSummaryEvents(dispatcher *events.Dispatcher, eventType string) (<-chan events.Event, func(), error) {
+	if dispatcher == nil {
+		return nil, func() {}, errors.New("event dispatcher is unavailable")
+	}
+	ch := make(chan events.Event, 8)
+	handler := func(_ context.Context, event events.Event) error {
+		select {
+		case ch <- event:
+		default:
+		}
+		return nil
+	}
+	if err := dispatcher.On(eventType, handler); err != nil {
+		return nil, func() {}, err
+	}
+	return ch, func() { dispatcher.Off(eventType, handler) }, nil
+}
+
+type normalizedSummaryEvent struct {
+	Result events.SummaryEventResult
+	Err    error
+}
+
+func subscribeNormalizedSummaryEvents(dispatcher *events.Dispatcher, eventType string, traces ...*workflowTrace) (<-chan normalizedSummaryEvent, func(), error) {
+	if dispatcher == nil {
+		return nil, func() {}, errors.New("event dispatcher is unavailable")
+	}
+	ch := make(chan normalizedSummaryEvent, 8)
+	cleanup, err := dispatcher.OnSummary(eventType, events.SummaryEventOptions{}, func(_ context.Context, result events.SummaryEventResult) error {
+		if len(traces) > 0 && traces[0] != nil {
+			traces[0].observeEvent(result.Type)
+		}
+		var observedErr error
+		if code := strings.ToLower(strings.TrimSpace(result.Diagnostics.Code)); result.Outcome != "empty" && code != "" && code != "0" && code != "200" && code != "ok" && code != "success" {
+			observedErr = fmt.Errorf("summary event failed (code %s)", result.Diagnostics.Code)
+		}
+		select {
+		case ch <- normalizedSummaryEvent{Result: result, Err: observedErr}:
+		default:
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return ch, cleanup, nil
+}
+
+func awaitNormalizedSummaryEvent(ctx context.Context, eventCh <-chan normalizedSummaryEvent, correlationKind, correlation string) (events.SummaryEventResult, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return events.SummaryEventResult{}, ctx.Err()
+		case observed := <-eventCh:
+			result := observed.Result
+			if correlation != "" && (result.Correlation.Kind != correlationKind || result.Correlation.ID != correlation) {
+				continue
+			}
+			if observed.Err != nil {
+				return result, observed.Err
+			}
+			return result, nil
+		}
+	}
+}
+
+// authSuccessToken extracts a newly issued Robot2C token from an observed
+// auth_success event. The value is returned to the caller only; it is never
+// persisted or included in evidence.
+func authSuccessToken(payload map[string]any, user, instance, authID string) string {
+	if !authSuccessMatches(payload, user, instance, authID) {
+		return ""
+	}
+	return authTokenValue(payload)
+}
+
+func authSuccessMatches(value any, user, instance, authID string) bool {
+	if m, ok := value.(map[string]any); ok {
+		matches := true
+		anyField := false
+		for _, pair := range []struct {
+			keys     []string
+			expected string
+		}{{[]string{"user", "username"}, user}, {[]string{"instanceId", "instance_id"}, instance}, {[]string{"authId", "auth_id"}, authID}} {
+			if pair.expected == "" {
+				continue
+			}
+			found := false
+			fieldPresent := false
+			for current, v := range m {
+				for _, key := range pair.keys {
+					if strings.EqualFold(current, key) {
+						fieldPresent = true
+						if fmt.Sprint(v) == pair.expected {
+							found = true
+						}
+					}
+				}
+			}
+			if fieldPresent && !found {
+				matches = false
+			}
+			anyField = anyField || fieldPresent
+		}
+		if matches && anyField {
+			return true
+		}
+		for _, child := range m {
+			if authSuccessMatches(child, user, instance, authID) {
+				return true
+			}
+		}
+	}
+	if list, ok := value.([]any); ok {
+		for _, child := range list {
+			if authSuccessMatches(child, user, instance, authID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func authTokenValue(value any) string {
+	if m, ok := value.(map[string]any); ok {
+		for current, v := range m {
+			for _, key := range []string{"robot2cToken", "robot2c_token", "token"} {
+				if strings.EqualFold(current, key) && strings.TrimSpace(fmt.Sprint(v)) != "" {
+					return strings.TrimSpace(fmt.Sprint(v))
+				}
+			}
+		}
+		for _, child := range m {
+			if token := authTokenValue(child); token != "" {
+				return token
+			}
+		}
+	}
+	if list, ok := value.([]any); ok {
+		for _, child := range list {
+			if token := authTokenValue(child); token != "" {
+				return token
+			}
+		}
+	}
+	return ""
+}
+
+type authGrantMatch struct {
+	Path           string
+	Value          string
+	Classification string
+}
+
+func authAlreadyGrantedMatch(value any) *authGrantMatch {
+	var walk func(any, string) *authGrantMatch
+	walk = func(node any, path string) *authGrantMatch {
+		switch current := node.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(current))
+			for key := range current {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				child := current[key]
+				childPath := key
+				if path != "" {
+					childPath = path + "." + key
+				}
+				if strings.EqualFold(key, "message") || strings.EqualFold(key, "msg") || strings.EqualFold(key, "status") || strings.EqualFold(key, "result") {
+					text := strings.TrimSpace(fmt.Sprint(child))
+					lower := strings.ToLower(text)
+					if strings.Contains(lower, "already") && (strings.Contains(lower, "grant") || strings.Contains(lower, "permission")) {
+						return &authGrantMatch{Path: childPath, Value: sanitizeAckValue(key, text), Classification: "already_granted"}
+					}
+				}
+				if match := walk(child, childPath); match != nil {
+					return match
+				}
+			}
+		case []any:
+			for index, child := range current {
+				childPath := fmt.Sprintf("%s[%d]", path, index)
+				if match := walk(child, childPath); match != nil {
+					return match
+				}
+			}
+		}
+		return nil
+	}
+	return walk(value, "")
+}
+
+func sanitizeAckValue(key, value string) string {
+	if strings.EqualFold(key, "token") || strings.Contains(strings.ToLower(key), "token") {
+		return "redacted_present"
+	}
+	value = sanitizeDiagnosticMessage(value)
+	return regexp.MustCompile(`(?i)(token\s*[=:]\s*)[^\s,;]+`).ReplaceAllString(value, `${1}[redacted]`)
+}
+
+func authAlreadyGranted(value any) bool { return authAlreadyGrantedMatch(value) != nil }
+
+// redactedJSONShape retains envelope keys and scalar/container types but never
+// stores values. Token-like and correlation fields become presence markers;
+// message fields are represented only by presence to avoid persisting content.
+func redactedJSONShape(raw []byte) any {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		return map[string]any{"parseable": false}
+	}
+	return redactJSONValue(value, "")
+}
+
+func redactJSONValue(value any, key string) any {
+	lowerKey := strings.ToLower(key)
+	if strings.Contains(lowerKey, "token") || strings.Contains(lowerKey, "secret") || strings.Contains(lowerKey, "password") || strings.Contains(lowerKey, "requestid") || strings.Contains(lowerKey, "request_id") || strings.Contains(lowerKey, "logid") || strings.Contains(lowerKey, "log_id") {
+		return map[string]any{"present": value != nil}
+	}
+	if lowerKey == "message" || lowerKey == "msg" || lowerKey == "errmsg" || lowerKey == "returnmessage" {
+		return map[string]any{"present": value != nil}
+	}
+	switch current := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(current))
+		for childKey, child := range current {
+			out[childKey] = redactJSONValue(child, childKey)
+		}
+		return out
+	case []any:
+		out := make([]any, len(current))
+		for index, child := range current {
+			out[index] = redactJSONValue(child, key)
+		}
+		return out
+	case nil:
+		return map[string]any{"type": "null"}
+	case bool:
+		return map[string]any{"type": "boolean"}
+	case json.Number:
+		return map[string]any{"type": "number"}
+	default:
+		return map[string]any{"type": "string"}
+	}
+}
+
+type workflowTrace struct {
+	mu            sync.Mutex
+	started       time.Time
+	stages        map[string]time.Time
+	handlers      map[string]int
+	eventTypes    map[string]int
+	grantRequest  map[string]any
+	grantResponse map[string]any
+	authMatch     *authGrantMatch
+}
+
+func newWorkflowTrace(started time.Time) *workflowTrace {
+	return &workflowTrace{started: started, stages: map[string]time.Time{}, handlers: map[string]int{}, eventTypes: map[string]int{}}
+}
+
+func (t *workflowTrace) mark(name string, at time.Time) {
+	if t == nil || at.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	if _, exists := t.stages[name]; !exists {
+		t.stages[name] = at
+	}
+	t.mu.Unlock()
+}
+
+func (t *workflowTrace) Observe(diagnostic realtime.Diagnostic) {
+	if t == nil {
+		return
+	}
+	t.mark(diagnostic.Event, diagnostic.Timestamp)
+}
+
+func (t *workflowTrace) observeHandler(route string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.handlers[route]++
+	t.mu.Unlock()
+}
+
+func (t *workflowTrace) observeEvent(eventType string) {
+	t.observeEventAt(eventType, time.Now())
+}
+
+func (t *workflowTrace) observeEventAt(eventType string, at time.Time) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.eventTypes[eventType]++
+	t.stages["event."+eventType+".received"] = at
+	t.mu.Unlock()
+}
+
+func (t *workflowTrace) snapshot() map[string]any {
+	if t == nil {
+		return map[string]any{"status": "unavailable"}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	duration := func(start, end string) any {
+		a, aok := t.stages[start]
+		b, bok := t.stages[end]
+		if !aok || !bok || b.Before(a) {
+			return "evidence_unavailable"
+		}
+		return b.Sub(a).Milliseconds()
+	}
+	timing := map[string]any{
+		"endpoint_allocation_ms":    duration("ws.endpoint.allocate.start", "ws.endpoint.allocate.success"),
+		"connect_ms":                duration("ws.connect.start", "ws.connect.success"),
+		"registration_ms":           duration("ws.registration.start", "ws.registration.success"),
+		"registration_to_settle_ms": duration("ws.registration.success", "ws.registration.settled"),
+		"settle_to_grant_ms":        duration("ws.registration.settled", "grant.request"),
+		"grant_round_trip_ms":       duration("grant.request", "grant.response"),
+		"grant_to_event_ms":         duration("grant.response", "event.event.auth_success.received"),
+	}
+	if _, ok := t.stages["ws.registration.settled"]; ok {
+		timing["registration_settle_delay_ms"] = int64(500)
+	} else {
+		timing["registration_settle_delay_ms"] = "evidence_unavailable"
+	}
+	handlers := make(map[string]int, len(t.handlers))
+	for key, value := range t.handlers {
+		handlers[key] = value
+	}
+	events := make(map[string]int, len(t.eventTypes))
+	count := 0
+	for key, value := range t.eventTypes {
+		events[key] = value
+		count += value
+	}
+	result := map[string]any{
+		"endpoint_allocation_route": "POST /open/ws/endpoint",
+		"endpoint_url":              "evidence_unavailable (one-time endpoint is never persisted)",
+		"handler_ready":             handlers,
+		"handler_ready_count":       len(handlers),
+		"received_event_types":      events,
+		"received_event_count":      count,
+		"timing_ms":                 timing,
+		"sensitive_values_redacted": true,
+	}
+	if t.grantRequest != nil {
+		result["grant_request"] = t.grantRequest
+	}
+	if t.grantResponse != nil {
+		result["grant_response"] = t.grantResponse
+	}
+	if t.authMatch != nil {
+		result["ack_match"] = map[string]any{"path": t.authMatch.Path, "value": t.authMatch.Value, "classification": t.authMatch.Classification}
+	}
+	return result
+}
+
+func existingAuthPrecleanupAllowed(env environment) bool {
+	return env.allowExistingAuthPrecleanup && strings.TrimSpace(env.existingRobot2CToken) != ""
+}
+
+// grantAuthSuccessClient keeps the grant and auth_success wait in one process.
+// The returned client carries only the in-memory token extracted from the
+// correlated event; callers must use it immediately for dependent requests.
+func grantAuthSuccessClient(ctx context.Context, client *infoflow.Client, env environment) (*infoflow.Client, *infows.Session, *events.Dispatcher, error) {
+	return grantAuthSuccessClientWithTrace(ctx, client, env, nil)
+}
+
+func grantAuthSuccessClientWithTrace(ctx context.Context, client *infoflow.Client, env environment, trace *workflowTrace) (*infoflow.Client, *infows.Session, *events.Dispatcher, error) {
+	grantClient := client
+	var err error
+	// A stale Robot2C token can itself be rejected with 52005. When a UGate
+	// value is available, grant must explicitly use UGate-only so token
+	// priority cannot select the stale Robot2C credential.
+	if strings.TrimSpace(env.ugateToken) != "" || trace != nil {
+		httpClient := throttledHTTPClient(env.interval)
+		if trace != nil {
+			httpClient = capturedWorkflowHTTPClient(env.interval, trace)
+		}
+		// The traced workflow grant is always UGate-only. When the explicit
+		// value is blank, the SDK resolves its local UGate cache; the old
+		// Robot2C token is reserved exclusively for opt-in precleanup above.
+		personal := infoflow.PersonalConfig{UGateToken: env.ugateToken}
+		grantClient, err = infoflow.NewClient(infoflow.Config{AppKey: env.appKey, AppSecret: env.appSecret, HTTPClient: httpClient, Personal: personal})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	eventCh, unsubscribe, err := subscribeSummaryEvents(grantClient.Events, "event.auth_success")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer unsubscribe()
+	rejectedCh, unsubscribeRejected, err := subscribeSummaryEvents(grantClient.Events, "event.auth_rejected")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer unsubscribeRejected()
+	if trace != nil {
+		trace.observeHandler("event.auth_success")
+		trace.observeHandler("event.auth_rejected")
+	}
+	enabled := true
+	options := infows.SessionOptions{AutoRegister: &enabled, AutoRegisterDelay: 10 * time.Millisecond}
+	if trace != nil {
+		options.Observer = trace
+	}
+	session, err := grantClient.WebSocket.NewSession(options)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if trace != nil {
+		trace.mark("ws.connect.start", time.Now())
+	}
+	if err = session.Connect(ctx); err != nil {
+		return nil, nil, nil, err
+	}
+	keepSession := false
+	defer func() {
+		if !keepSession {
+			_ = session.Disconnect(context.Background())
+		}
+	}()
+	if err = waitRegistrationBounded(ctx, session, env.summaryTimeout); err != nil {
+		return nil, nil, nil, err
+	}
+	if err = settleWorkflowRegistration(ctx); err != nil {
+		return nil, nil, nil, err
+	}
+	if trace != nil {
+		trace.mark("ws.registration.settled", time.Now())
+	}
+	grant, err := grantClient.Personal.Auth.Grant(ctx, infoflow.PersonalGrantRequest{User: env.userID, InstanceID: env.personalInstanceID, Permissions: []string{env.personalPermission}, ExpiredDays: 1})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	authID := ""
+	var data map[string]any
+	_ = json.Unmarshal(grant.Data, &data)
+	if strings.EqualFold(strings.TrimSpace(fmt.Sprint(data["status"])), "closed") {
+		return nil, nil, nil, sdkerrors.NewBusiness("52005", "", nil)
+	}
+	if match := authAlreadyGrantedMatch(data); match != nil {
+		if trace != nil {
+			trace.mu.Lock()
+			if trace.authMatch == nil {
+				if match.Path != "" {
+					match.Path = "data." + match.Path
+				}
+				trace.authMatch = match
+			}
+			trace.mu.Unlock()
+		}
+		return nil, nil, nil, &authAlreadyGrantedError{}
+	}
+	for _, key := range []string{"authId", "auth_id"} {
+		if v, ok := data[key]; ok {
+			authID = fmt.Sprint(v)
+		}
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, env.summaryTimeout)
+	defer cancel()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return nil, nil, nil, waitCtx.Err()
+		case event := <-rejectedCh:
+			if trace != nil {
+				trace.observeEvent(event.Type)
+			}
+			return nil, nil, nil, &authRejectedError{}
+		case event := <-eventCh:
+			if trace != nil {
+				trace.observeEvent(event.Type)
+			}
+			token := authSuccessToken(event.Payload(), env.userID, env.personalInstanceID, authID)
+			if token == "" {
+				continue
+			}
+			robotClient, clientErr := infoflow.NewClient(infoflow.Config{AppKey: env.appKey, AppSecret: env.appSecret, HTTPClient: throttledHTTPClient(env.interval), Personal: infoflow.PersonalConfig{Robot2CToken: token}})
+			if clientErr != nil {
+				return nil, nil, nil, clientErr
+			}
+			keepSession = true
+			return robotClient, session, grantClient.Events, nil
+		}
+	}
+}
+
+func waitRegistrationBounded(parent context.Context, session *infows.Session, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	return session.WaitRegistration(waitCtx)
+}
+
+func settleWorkflowRegistration(ctx context.Context) error {
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func awaitSummaryEvent(ctx context.Context, eventCh <-chan events.Event, correlation string) (events.Event, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return events.Event{}, ctx.Err()
+		case event := <-eventCh:
+			payload := event.Payload()
+			if (correlation == "" || summaryPayloadMatches(payload, correlation)) && summaryPayloadSucceeded(payload) {
+				return event, nil
+			}
+		}
+	}
+}
+
+func summaryPayloadMatches(payload map[string]any, correlation string) bool {
+	if strings.TrimSpace(correlation) == "" {
+		return false
+	}
+	return summaryPayloadHasValue(payload, map[string]struct{}{"requestId": {}, "request_id": {}, "taskId": {}, "task_id": {}, "correlation": {}}, correlation)
+}
+
+func summaryPayloadHasValue(value any, keys map[string]struct{}, expected string) bool {
+	switch node := value.(type) {
+	case map[string]any:
+		for key, child := range node {
+			if _, ok := keys[key]; ok && fmt.Sprint(child) == expected {
+				return true
+			}
+			if summaryPayloadHasValue(child, keys, expected) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if summaryPayloadHasValue(child, keys, expected) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func summaryPayloadSucceeded(value any) bool {
+	switch node := value.(type) {
+	case map[string]any:
+		for key, child := range node {
+			switch strings.ToLower(key) {
+			case "status", "outcome", "result":
+				if text, ok := child.(string); ok {
+					switch strings.ToLower(strings.TrimSpace(text)) {
+					case "success", "succeeded", "completed", "ok":
+						return true
+					}
+				}
+			case "success":
+				if ok, yes := child.(bool); yes && ok {
+					return true
+				}
+			}
+			if summaryPayloadSucceeded(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if summaryPayloadSucceeded(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func emailValue(value string) string {
+	normalized := strings.TrimSpace(value)
+	if normalized == "" {
+		return ""
+	}
+	if strings.Contains(normalized, "@") {
+		return normalized
+	}
+	return normalized + "@baidu.com"
+}
+
+// smokeGroupMembers keeps owner and configured safe member distinct while
+// retaining a valid owner-only request if a caller explicitly supplies the
+// same identity for both values.
+func smokeGroupMembers(owner, safeMember string) []string {
+	owner = emailValue(owner)
+	member := emailValue(safeMember)
+	if member == "" {
+		member = defaultSafeMember
+	}
+	if member == owner {
+		return []string{owner}
+	}
+	return []string{owner, member}
+}
+
+// hasDisposableGroupInputs checks the inputs for the communication cases that
+// must not touch the shared configured group. The actual fixture deliberately
+// uses defaultSafeMember, not an arbitrary target override, so every mutation
+// is bounded to an owner-approved disposable group.
+func hasDisposableGroupInputs(env environment) bool {
+	return strings.TrimSpace(env.groupOwner) != "" && env.agentID > 0
+}
+
+var sharedCommunicationRoutes = []string{
+	"POST_robot_group_create",
+	"POST_robot_msg_groupmsgsend",
+	"POST_robot_group_msgRecall",
+	"POST_robot_group_sendInteractionMsg",
+	"POST_im_streaming_card_create",
+	"POST_im_streaming_card_update_group",
+	"POST_robot_group_disband",
+}
+
+const (
+	groupStepSendRecall = iota
+	groupStepInteraction
+	groupStepStreaming
+)
+
+type sharedGroupLease struct {
+	states             map[string]string
+	diagnostics        map[string]map[string]any
+	created            bool
+	cleanupCompleted   bool
+	cleanupStatus      string
+	robotAdmission     string
+	failedStep         int
+	failedRoute        string
+	continuationReason string
+}
+
+// runSharedDisposableGroupCommunication coalesces all compatible group
+// communication cases into one disposable lease. A route failure is never
+// retried. Only after its final disband succeeds may the still-independent
+// later steps move to one continuation lease.
+func runSharedDisposableGroupCommunication(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	leases := make([]sharedGroupLease, 0, 2)
+	caseStates := map[string]string{
+		"im.message.send.group":          "blocked_not_run",
+		"im.message.interaction.group":   "blocked_not_run",
+		"im.streaming_card.create.group": "blocked_not_run",
+		"im.streaming_card.update.group": "blocked_not_run",
+	}
+	startStep := groupStepSendRecall
+	continuationReason := ""
+	for {
+		lease := runSharedGroupLease(ctx, client, env, now, sleep, startStep, continuationReason)
+		leases = append(leases, lease)
+		mergeSharedCaseStates(caseStates, lease)
+		if !env.allowGroupContinuation || !lease.created || !lease.cleanupCompleted || lease.failedStep < groupStepSendRecall || lease.failedStep >= groupStepStreaming {
+			break
+		}
+		startStep = lease.failedStep + 1
+		continuationReason = "prior_route_failure_after_completed_final_disband"
+	}
+
+	status := "passed"
+	for _, value := range caseStates {
+		if value != "passed" {
+			status = "failed"
+			break
+		}
+	}
+	cleanupStatus := "not_required"
+	for _, lease := range leases {
+		if lease.created {
+			cleanupStatus = "completed"
+		}
+		if !lease.cleanupCompleted {
+			cleanupStatus = lease.cleanupStatus
+			status = "failed"
+			break
+		}
+	}
+	return result{
+		SchemaVersion: 1,
+		RunID:         env.runID,
+		Language:      "go",
+		CaseID:        c.CaseID,
+		RouteID:       c.RouteID,
+		Status:        status,
+		CleanupStatus: cleanupStatus,
+		Evidence:      sharedCommunicationEvidence(leases, caseStates),
+	}
+}
+
+// runSharedGroupLease guarantees that every successful create is followed by
+// exactly one final disband before the lease result is returned.
+func runSharedGroupLease(ctx context.Context, client *infoflow.Client, env environment, now func() time.Time, sleep func(time.Duration), startStep int, continuationReason string) (lease sharedGroupLease) {
+	lease.states = make(map[string]string, len(sharedCommunicationRoutes))
+	lease.diagnostics = make(map[string]map[string]any)
+	lease.failedStep = -1
+	lease.robotAdmission = "unknown"
+	lease.continuationReason = continuationReason
+	for _, route := range sharedCommunicationRoutes {
+		lease.states[route] = "blocked_not_run"
+	}
+	for step := groupStepSendRecall; step < startStep; step++ {
+		for _, route := range sharedStepRoutes(step) {
+			lease.states[route] = "not_attempted_prior_workflow"
+		}
+	}
+
+	created, err := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("communication-disposable-group", now()), GroupOwner: env.groupOwner,
+		MemberList: smokeGroupMembers(env.groupOwner, defaultSafeMember), RobotList: []int64{env.agentID}, RobotManagers: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		lease.states["POST_robot_group_create"] = "failed_sdk_or_platform_error_redacted"
+		lease.diagnostics["POST_robot_group_create"] = platformDiagnosticEvidence(err)
+		lease.cleanupStatus = "not_required_create_failed"
+		return lease
+	}
+	lease.created = true
+	lease.states["POST_robot_group_create"] = "passed"
+	lease.robotAdmission = admissionState(created.FailRobotIDs, env.agentID)
+	defer func() {
+		sleep(env.interval)
+		_, cleanupErr := client.IM.Group.Disband(context.Background(), infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		if cleanupErr != nil {
+			lease.states["POST_robot_group_disband"] = "failed_sdk_or_platform_error_redacted"
+			lease.diagnostics["POST_robot_group_disband"] = platformDiagnosticEvidence(cleanupErr)
+			lease.cleanupStatus = "cleanup_failed_needs_owner_attention"
+			return
+		}
+		lease.states["POST_robot_group_disband"] = "passed"
+		lease.cleanupCompleted = true
+		lease.cleanupStatus = "completed"
+	}()
+	if lease.robotAdmission != "accepted" {
+		lease.states["POST_robot_group_create"] = "blocked_robot_not_added"
+		return lease
+	}
+
+	// One deliberate propagation wait after each create; it is never a retry.
+	sleep(time.Second)
+	for step := startStep; step <= groupStepStreaming; step++ {
+		if failedRoute := runSharedGroupStep(ctx, client, env, created.GroupID, now, sleep, step, lease.states, lease.diagnostics); failedRoute != "" {
+			lease.failedStep, lease.failedRoute = step, failedRoute
+			for later := step + 1; later <= groupStepStreaming; later++ {
+				for _, route := range sharedStepRoutes(later) {
+					lease.states[route] = "blocked_prior_route_failure"
+				}
+			}
+			return lease
+		}
+	}
+	return lease
+}
+
+func sharedStepRoutes(step int) []string {
+	switch step {
+	case groupStepSendRecall:
+		return []string{"POST_robot_msg_groupmsgsend", "POST_robot_group_msgRecall"}
+	case groupStepInteraction:
+		return []string{"POST_robot_group_sendInteractionMsg"}
+	default:
+		return []string{"POST_im_streaming_card_create", "POST_im_streaming_card_update_group"}
+	}
+}
+
+func runSharedGroupStep(ctx context.Context, client *infoflow.Client, env environment, groupID int64, now func() time.Time, sleep func(time.Duration), step int, states map[string]string, diagnostics map[string]map[string]any) string {
+	fail := func(route string, err error) string {
+		states[route] = "failed_sdk_or_platform_error_redacted"
+		diagnostics[route] = platformDiagnosticEvidence(err)
+		return route
+	}
+	switch step {
+	case groupStepSendRecall:
+		sent, err := client.IM.Message.SendToGroup(ctx, groupID, safeMessage("group", now()))
+		if err != nil {
+			return fail("POST_robot_msg_groupmsgsend", err)
+		}
+		states["POST_robot_msg_groupmsgsend"] = "passed"
+		sleep(env.interval)
+		if err = client.IM.Message.RevokeGroupMessage(ctx, infoflow.RevokeGroupMessageRequest{GroupID: groupID, MessageID: sent.MessageID, MessageSequenceID: sent.MessageSequenceID}); err != nil {
+			return fail("POST_robot_group_msgRecall", err)
+		}
+		states["POST_robot_group_msgRecall"] = "passed"
+	case groupStepInteraction:
+		if err := client.IM.Message.SendInteractionMessage(ctx, infoflow.InteractionMessageRequest{Header: infoflow.InteractionHeader{ToType: "group", ToID: groupID}, Body: []infoflow.InteractionBody{{Type: "TEXT", Content: safeMessage("interaction", now())}}}); err != nil {
+			return fail("POST_robot_group_sendInteractionMsg", err)
+		}
+		states["POST_robot_group_sendInteractionMsg"] = "passed"
+	case groupStepStreaming:
+		streamEnv := env
+		streamEnv.groupID = groupID
+		create, err := client.IM.Message.CreateStreamingCard(ctx, streamingCreatePayload(streamEnv, true, now()))
+		if err != nil {
+			return fail("POST_im_streaming_card_create", err)
+		}
+		states["POST_im_streaming_card_create"] = "passed"
+		modifyToken, err := streamingModifyToken(create)
+		if err != nil {
+			return fail("POST_im_streaming_card_create", err)
+		}
+		sleep(env.interval)
+		response, err := client.IM.Message.UpdateGroupStreamingCard(ctx, streamingGroupUpdatePayload(streamEnv, modifyToken))
+		if err != nil {
+			return fail("POST_im_streaming_card_update_group", err)
+		}
+		if !streamingResponseOK(response) {
+			return fail("POST_im_streaming_card_update_group", errors.New("streaming group update response is not successful"))
+		}
+		states["POST_im_streaming_card_update_group"] = "passed"
+	}
+	return ""
+}
+
+func mergeSharedCaseStates(cases map[string]string, lease sharedGroupLease) {
+	if route := lease.states["POST_robot_msg_groupmsgsend"]; route != "not_attempted_prior_workflow" {
+		cases["im.message.send.group"] = sharedStepStatus(route, lease.states["POST_robot_group_msgRecall"])
+	}
+	if route := lease.states["POST_robot_group_sendInteractionMsg"]; route != "not_attempted_prior_workflow" {
+		cases["im.message.interaction.group"] = sharedStepStatus(route)
+	}
+	if route := lease.states["POST_im_streaming_card_create"]; route != "not_attempted_prior_workflow" {
+		cases["im.streaming_card.create.group"] = sharedStepStatus(route)
+		cases["im.streaming_card.update.group"] = sharedStepStatus(route, lease.states["POST_im_streaming_card_update_group"])
+	}
+}
+
+func sharedStepStatus(routes ...string) string {
+	for _, route := range routes {
+		if route != "passed" {
+			return route
+		}
+	}
+	return "passed"
+}
+
+func sharedCommunicationEvidence(leases []sharedGroupLease, caseStates map[string]string) map[string]any {
+	workflows := make([]map[string]any, 0, len(leases))
+	for index, lease := range leases {
+		workflow := map[string]any{
+			"kind":            "initial",
+			"cleanup_status":  lease.cleanupStatus,
+			"robot_admission": lease.robotAdmission,
+			"route_matrix":    routeEvidence("sdk_public_group_communication_workflow", lease.states, lease.diagnostics)["route_matrix"],
+		}
+		if index > 0 {
+			workflow["kind"] = "continuation"
+			workflow["continuation_reason"] = lease.continuationReason
+		}
+		workflows = append(workflows, workflow)
+	}
+	return map[string]any{
+		"method":                    "sdk_public_group_communication_workflow",
+		"group_fixture":             "owner_default_safe_member_robot",
+		"case_matrix":               caseStates,
+		"workflows":                 workflows,
+		"sensitive_values_redacted": true,
+	}
+}
+
+// runDisposableGroup keeps cleanup in a defer, but returns only after that
+// defer has updated the result. This prevents the redacted ledger from
+// claiming cleanup before the disband call has actually completed.
+func runDisposableGroup(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "unsupported_case")
+	if env.agentID <= 0 {
+		r.Evidence = evidence("sdk_public_group_create", "missing_agent_id")
+		return r
+	}
+	created, callErr := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("disposable-group", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, RobotList: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if callErr != nil {
+		r.Status, r.Evidence = "failed", evidence("sdk_public_group_create", classify(callErr))
+		return r
+	}
+	operations := map[string]string{"create": "passed"}
+	defer func() {
+		sleep(env.interval)
+		_, cleanupErr := client.IM.Group.Disband(context.Background(), infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		if cleanupErr != nil {
+			operations["disband"] = "failed_" + classify(cleanupErr)
+			r.Status, r.CleanupStatus = "failed", "cleanup_failed_needs_owner_attention"
+			r.Evidence = groupEvidence(operations)
+			return
+		}
+		operations["disband"] = "passed"
+		r.CleanupStatus = "completed"
+		r.Evidence = groupEvidence(operations)
+	}()
+
+	// A newly created group is eventually consistent. The explicit settle delay
+	// is longer than the request floor and occurs before the first dependent
+	// mutation; the throttled transport serializes every actual request.
+	sleep(time.Second)
+	call := func(name string, invoke func() error) {
+		if err := invoke(); err != nil {
+			operations[name] = "failed_" + classify(err)
+			return
+		}
+		operations[name] = "passed"
+	}
+	group := infoflow.GroupIDRequest{GroupID: created.GroupID}
+	call("get_info", func() error { _, err := client.IM.Group.GetInfo(ctx, group); return err })
+	call("list_members", func() error {
+		_, err := client.IM.Group.Members(ctx, infoflow.MemberListRequest{GroupID: created.GroupID})
+		return err
+	})
+	call("update_name", func() error {
+		_, err := client.IM.Group.UpdateName(ctx, infoflow.UpdateGroupNameRequest{GroupID: created.GroupID, Name: safeMessage("renamed", now())})
+		return err
+	})
+	call("update_bulletin", func() error {
+		_, err := client.IM.Group.UpdateBulletin(ctx, infoflow.UpdateBulletinRequest{GroupID: created.GroupID, Bulletin: "InfoFlow SDK disposable smoke"})
+		return err
+	})
+	call("set_sidebar", func() error {
+		_, err := client.IM.Group.SetSidebar(ctx, infoflow.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+		return err
+	})
+	call("add_chat_tab", func() error {
+		_, err := client.IM.Group.AddChatTab(ctx, infoflow.AddChatTabRequest{ChatID: created.GroupID, TabName: "SDK smoke", TabLink: "https://example.com/infoflow-sdk-smoke"})
+		return err
+	})
+	if env.menuMainKey == "" {
+		operations["update_menu_visible"] = "blocked_missing_menu_key"
+	} else {
+		call("update_menu_visible", func() error {
+			_, err := client.IM.Group.UpdateMenuVisible(ctx, infoflow.UpdateMenuVisibilityRequest{GroupID: created.GroupID, CustomMenus: infoflow.MenuVisibility{OperationType: "show", MainMenuKeys: []string{env.menuMainKey}}})
+			return err
+		})
+	}
+	call("support_auth", func() error { _, err := client.IM.Group.SupportAuth(ctx, group); return err })
+	call("cancel_auth", func() error { _, err := client.IM.Group.CancelAuth(ctx, group); return err })
+	call("set_managers", func() error {
+		_, err := client.IM.Group.SetManagers(ctx, infoflow.SetManagersRequest{GroupID: created.GroupID, RobotAgentIDs: []int64{env.agentID}})
+		return err
+	})
+	call("modify_user_remark", func() error {
+		_, err := client.IM.Group.ModifyUserRemark(ctx, infoflow.ModifyUserRemarkRequest{ToUserID: env.groupOwner, GroupID: strconv.FormatInt(created.GroupID, 10), Remark: "SDK smoke"})
+		return err
+	})
+	if env.safeMember == "" || env.safeMember == env.groupOwner {
+		operations["add_members"] = "not_applicable_no_distinct_safe_member"
+		operations["remove_members"] = "not_applicable_no_distinct_safe_member"
+	} else {
+		members := infoflow.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}
+		if err := func() error { _, err := client.IM.Group.AddMembers(ctx, members); return err }(); err != nil {
+			operations["add_members"] = "failed_" + classify(err)
+			operations["remove_members"] = "blocked_add_members_failed"
+		} else {
+			operations["add_members"] = "passed"
+			call("remove_members", func() error { _, err := client.IM.Group.RemoveMembers(ctx, members); return err })
+		}
+	}
+	// Quit is exposed and locally tested, but is not safe in this one-group
+	// workflow: it can remove the robot's authority required by the mandatory
+	// final disband. A separate owner-approved manual-cleanup lease is required.
+	operations["quit"] = "not_applicable_preserves_required_disband_cleanup"
+	r.Status = "passed"
+	return r
+}
+
+// runDisposableCreateDisband is the smallest safe mutation workflow for a
+// route-profile smoke: one public create, extraction of its returned group ID,
+// and one public disband. It deliberately has no retries or dependent calls.
+func runDisposableCreateDisband(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "unsupported_case")
+	if env.agentID <= 0 {
+		r.Evidence = evidence("sdk_public_group_create", "missing_agent_id")
+		return r
+	}
+	created, err := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("disposable-group", now()), GroupOwner: env.groupOwner,
+		MemberList: smokeGroupMembers(env.groupOwner, env.safeMember), RobotList: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", evidence("sdk_public_group_create", classify(err))
+		return r
+	}
+	// The adapter keeps the returned ID in memory only. The request transport
+	// independently enforces the >=500 ms interval before the disband request.
+	sleep(env.interval)
+	_, err = client.IM.Group.Disband(ctx, infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+	if err != nil {
+		r.Status, r.CleanupStatus = "failed", "cleanup_failed_needs_owner_attention"
+		r.Evidence = groupEvidence(map[string]string{"create": "passed", "disband": "failed_" + classify(err)})
+		return r
+	}
+	r.Status, r.CleanupStatus = "passed", "completed"
+	r.Evidence = groupEvidence(map[string]string{"create": "passed", "disband": "passed"})
+	return r
+}
+
+// runCreateDisbandDiagnostic performs only the owner-authorized diagnostic
+// workflow. Its evidence has exactly four safe fields and never retains the
+// created group ID, owner, request body, or raw response.
+func runCreateDisbandDiagnostic(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "diagnostic")
+	created, err := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("disband-diagnostic", now()), GroupOwner: env.groupOwner,
+		MemberList: smokeGroupMembers(env.groupOwner, env.safeMember), RobotList: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", platformDiagnosticEvidence(err)
+		return r
+	}
+	sleep(env.interval)
+	_, err = client.IM.Group.Disband(ctx, infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+	if err != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", platformDiagnosticEvidence(err)
+		return r
+	}
+	r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", platformDiagnosticEvidence(nil)
+	return r
+}
+
+// runDisposableMenuVisibility makes the smallest restore-safe live proof for
+// the group-menu route: create one temporary group, update its menu once, then
+// issue exactly one final disband. It intentionally does not invoke any other
+// workspace route or retry a mutation.
+func runDisposableMenuVisibility(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	states := map[string]string{
+		"POST_robot_group_create":            "blocked_not_run",
+		"POST_robot_group_updateMenuVisible": "blocked_not_run",
+		"POST_robot_group_disband":           "blocked_not_run",
+	}
+	diagnostics := make(map[string]map[string]any)
+	r = baseResult(c, env.runID, "blocked", "not_required", "unsupported_case")
+	created, err := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("menu-disposable-group", now()), GroupOwner: env.groupOwner,
+		MemberList: smokeGroupMembers(env.groupOwner, env.safeMember), RobotList: []int64{env.agentID}, RobotManagers: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		states["POST_robot_group_create"] = "failed_" + classify(err)
+		diagnostics["POST_robot_group_create"] = platformDiagnosticEvidence(err)
+		r.Status, r.Evidence = "failed", smokeRouteEvidence("sdk_public_group_menu_visibility", states, diagnostics)
+		return r
+	}
+	states["POST_robot_group_create"] = "passed"
+	robotAdmission := "accepted"
+	if containsInt64(created.FailRobotIDs, env.agentID) {
+		states["POST_robot_group_create"] = "blocked_robot_not_added"
+		robotAdmission = "rejected"
+		r.Status = "failed"
+	}
+	defer func() {
+		sleep(env.interval)
+		_, cleanupErr := client.IM.Group.Disband(context.Background(), infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		if cleanupErr != nil {
+			states["POST_robot_group_disband"] = "failed_" + classify(cleanupErr)
+			diagnostics["POST_robot_group_disband"] = platformDiagnosticEvidence(cleanupErr)
+			r.Status, r.CleanupStatus = "failed", "cleanup_failed_needs_owner_attention"
+		} else {
+			states["POST_robot_group_disband"] = "passed"
+			r.CleanupStatus = "completed"
+		}
+		r.Evidence = menuVisibilityEvidence(states, diagnostics, robotAdmission)
+	}()
+	if robotAdmission != "accepted" {
+		return r
+	}
+
+	sleep(env.interval)
+	_, err = client.IM.Group.UpdateMenuVisible(ctx, infoflow.UpdateMenuVisibilityRequest{
+		GroupID:     created.GroupID,
+		CustomMenus: infoflow.MenuVisibility{OperationType: "show", MainMenuKeys: []string{env.menuMainKey}},
+	})
+	if err != nil {
+		states["POST_robot_group_updateMenuVisible"] = "failed_" + classify(err)
+		diagnostics["POST_robot_group_updateMenuVisible"] = platformDiagnosticEvidence(err)
+		r.Status = "failed"
+		return r
+	}
+	states["POST_robot_group_updateMenuVisible"] = "passed"
+	r.Status = "passed"
+	return r
+}
+
+// runDisposableMenuAndUserManager is the narrow combined group-management
+// proof. It does no route beyond create, menu visibility, setting one distinct
+// human member as manager, and one final disband.
+func runDisposableMenuAndUserManager(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	states := map[string]string{
+		"POST_robot_group_create":            "blocked_not_run",
+		"POST_robot_group_updateMenuVisible": "blocked_not_run",
+		"POST_im_group_managers_set":         "blocked_not_run",
+		"POST_robot_group_disband":           "blocked_not_run",
+	}
+	diagnostics := make(map[string]map[string]any)
+	r = baseResult(c, env.runID, "blocked", "not_required", "unsupported_case")
+	created, err := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("menu-user-manager-group", now()), GroupOwner: env.groupOwner,
+		MemberList: smokeGroupMembers(env.groupOwner, env.safeMember), RobotList: []int64{env.agentID}, RobotManagers: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		states["POST_robot_group_create"] = "failed_" + classify(err)
+		diagnostics["POST_robot_group_create"] = platformDiagnosticEvidence(err)
+		r.Status, r.Evidence = "failed", menuAndUserManagerEvidence(states, diagnostics, "unknown")
+		return r
+	}
+	states["POST_robot_group_create"] = "passed"
+	robotAdmission := admissionState(created.FailRobotIDs, env.agentID)
+	if robotAdmission != "accepted" {
+		states["POST_robot_group_create"] = "blocked_robot_not_added"
+		r.Status = "failed"
+	}
+	defer func() {
+		sleep(env.interval)
+		_, cleanupErr := client.IM.Group.Disband(context.Background(), infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		if cleanupErr != nil {
+			states["POST_robot_group_disband"] = "failed_" + classify(cleanupErr)
+			diagnostics["POST_robot_group_disband"] = platformDiagnosticEvidence(cleanupErr)
+			r.Status, r.CleanupStatus = "failed", "cleanup_failed_needs_owner_attention"
+		} else {
+			states["POST_robot_group_disband"] = "passed"
+			r.CleanupStatus = "completed"
+		}
+		r.Evidence = menuAndUserManagerEvidence(states, diagnostics, robotAdmission)
+	}()
+	if robotAdmission != "accepted" {
+		return r
+	}
+	// Group creation propagates membership asynchronously. A full second is a
+	// deliberate settle delay, not a retry of any platform mutation.
+	sleep(time.Second)
+	_, err = client.IM.Group.UpdateMenuVisible(ctx, infoflow.UpdateMenuVisibilityRequest{GroupID: created.GroupID, CustomMenus: infoflow.MenuVisibility{OperationType: "show", MainMenuKeys: []string{env.menuMainKey}}})
+	if err != nil {
+		states["POST_robot_group_updateMenuVisible"] = "failed_" + classify(err)
+		diagnostics["POST_robot_group_updateMenuVisible"] = platformDiagnosticEvidence(err)
+		r.Status = "failed"
+		return r
+	}
+	states["POST_robot_group_updateMenuVisible"] = "passed"
+	sleep(env.interval)
+	_, err = client.IM.Group.SetManagers(ctx, infoflow.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.safeMember}, RobotAgentIDs: []int64{}})
+	if err != nil {
+		states["POST_im_group_managers_set"] = "failed_" + classify(err)
+		diagnostics["POST_im_group_managers_set"] = platformDiagnosticEvidence(err)
+		r.Status = "failed"
+		return r
+	}
+	states["POST_im_group_managers_set"] = "passed"
+	r.Status = "passed"
+	return r
+}
+
+func containsInt64(values []int64, target int64) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func admissionState(ids []int64, agent int64) string {
+	if containsInt64(ids, agent) {
+		return "rejected"
+	}
+	return "accepted"
+}
+
+func menuVisibilityEvidence(states map[string]string, diagnostics map[string]map[string]any, robotAdmission string) map[string]any {
+	evidence := smokeRouteEvidence("sdk_public_group_menu_visibility", states, diagnostics)
+	evidence["robot_admission"] = robotAdmission
+	return evidence
+}
+
+func menuAndUserManagerEvidence(states map[string]string, diagnostics map[string]map[string]any, robotAdmission string) map[string]any {
+	evidence := smokeRouteEvidence("sdk_public_group_menu_and_user_manager", states, diagnostics)
+	evidence["robot_admission"] = robotAdmission
+	evidence["manager_target"] = "configured_distinct_safe_member"
+	return evidence
+}
+
+var fullGroupRoutes = []string{
+	"POST_robot_group_create", "POST_robot_group_disband", "POST_robot_group_quit", "POST_robot_group_getGroupInfo",
+	"POST_robot_group_memberList", "POST_robot_group_addMembers", "POST_robot_group_removeMembers", "POST_robot_group_updateName",
+	"POST_robot_group_updateBulletin", "PUT_im_group_sidebar", "POST_robot_group_addChatTab", "POST_robot_group_updateMenuVisible",
+	"POST_robot_group_supportAuth", "POST_robot_group_cancelAuth", "POST_im_group_managers_set", "POST_im_group_modifyUserRemark",
+}
+
+// runFullDisposableGroup creates one group, stops at the first route failure,
+// and makes one final disband attempt when a group ID exists. All route status
+// values are closed and redacted; no identifier leaves this process.
+func runFullDisposableGroup(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	states := make(map[string]string, len(fullGroupRoutes))
+	diagnostics := make(map[string]map[string]any)
+	for _, route := range fullGroupRoutes {
+		states[route] = "blocked_not_run"
+	}
+	states["POST_robot_group_quit"] = "not_applicable_preserves_final_disband"
+	r = baseResult(c, env.runID, "blocked", "not_required", "unsupported_case")
+	if env.agentID <= 0 {
+		states["POST_robot_group_create"] = "blocked_missing_agent_id"
+		r.Evidence = fullGroupEvidence(states, diagnostics)
+		return r
+	}
+	created, err := client.IM.Group.Create(ctx, infoflow.CreateGroupRequest{
+		GroupName: safeMessage("full-disposable-group", now()), GroupOwner: env.groupOwner,
+		MemberList: smokeGroupMembers(env.groupOwner, env.safeMember), RobotList: []int64{env.agentID}, RobotManagers: []int64{env.agentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		states["POST_robot_group_create"] = "failed_" + classify(err)
+		diagnostics["POST_robot_group_create"] = platformDiagnosticEvidence(err)
+		r.Status, r.Evidence = "failed", fullGroupEvidence(states, diagnostics)
+		return r
+	}
+	states["POST_robot_group_create"] = "passed"
+	defer func() {
+		sleep(env.interval)
+		_, cleanupErr := client.IM.Group.Disband(context.Background(), infoflow.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		if cleanupErr != nil {
+			states["POST_robot_group_disband"] = "failed_" + classify(cleanupErr)
+			diagnostics["POST_robot_group_disband"] = platformDiagnosticEvidence(cleanupErr)
+			r.Status, r.CleanupStatus = "failed", "cleanup_failed_needs_owner_attention"
+		} else {
+			states["POST_robot_group_disband"] = "passed"
+			r.CleanupStatus = "completed"
+		}
+		r.Evidence = fullGroupEvidence(states, diagnostics)
+	}()
+
+	group := infoflow.GroupIDRequest{GroupID: created.GroupID}
+	failed := false
+	enabled := env.resumeAfter == ""
+	call := func(route string, invoke func() error) {
+		if !enabled {
+			states[route] = "not_attempted_prior_workflow"
+			if route == env.resumeAfter {
+				enabled = true
+			}
+			return
+		}
+		if failed {
+			return
+		}
+		if err := invoke(); err != nil {
+			states[route] = "failed_" + classify(err)
+			diagnostics[route] = platformDiagnosticEvidence(err)
+			failed = true
+			return
+		}
+		states[route] = "passed"
+	}
+	call("POST_robot_group_getGroupInfo", func() error { _, err := client.IM.Group.GetInfo(ctx, group); return err })
+	call("POST_robot_group_memberList", func() error {
+		_, err := client.IM.Group.Members(ctx, infoflow.MemberListRequest{GroupID: created.GroupID})
+		return err
+	})
+	if env.safeMember == "" || env.safeMember == env.groupOwner {
+		states["POST_robot_group_addMembers"] = "not_applicable_no_distinct_safe_member"
+		states["POST_robot_group_removeMembers"] = "not_applicable_no_distinct_safe_member"
+	} else {
+		members := infoflow.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}
+		// The fixture creates the group with its safe member already present, so
+		// remove it once and then add it back to cover both member mutations.
+		call("POST_robot_group_removeMembers", func() error { _, err := client.IM.Group.RemoveMembers(ctx, members); return err })
+		call("POST_robot_group_addMembers", func() error { _, err := client.IM.Group.AddMembers(ctx, members); return err })
+	}
+	call("POST_robot_group_updateName", func() error {
+		_, err := client.IM.Group.UpdateName(ctx, infoflow.UpdateGroupNameRequest{GroupID: created.GroupID, Name: safeMessage("renamed", now())})
+		return err
+	})
+	call("POST_robot_group_updateBulletin", func() error {
+		_, err := client.IM.Group.UpdateBulletin(ctx, infoflow.UpdateBulletinRequest{GroupID: created.GroupID, Bulletin: "InfoFlow SDK disposable smoke"})
+		return err
+	})
+	call("PUT_im_group_sidebar", func() error {
+		_, err := client.IM.Group.SetSidebar(ctx, infoflow.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+		return err
+	})
+	call("POST_robot_group_addChatTab", func() error {
+		_, err := client.IM.Group.AddChatTab(ctx, infoflow.AddChatTabRequest{ChatID: created.GroupID, TabName: "SDK smoke", TabLink: "https://example.com/infoflow-sdk-smoke"})
+		return err
+	})
+	call("POST_robot_group_updateMenuVisible", func() error {
+		_, err := client.IM.Group.UpdateMenuVisible(ctx, infoflow.UpdateMenuVisibilityRequest{GroupID: created.GroupID, CustomMenus: infoflow.MenuVisibility{OperationType: "show", MainMenuKeys: nonEmptyString(env.menuMainKey)}})
+		return err
+	})
+	call("POST_robot_group_supportAuth", func() error { _, err := client.IM.Group.SupportAuth(ctx, group); return err })
+	call("POST_robot_group_cancelAuth", func() error { _, err := client.IM.Group.CancelAuth(ctx, group); return err })
+	call("POST_im_group_managers_set", func() error {
+		_, err := client.IM.Group.SetManagers(ctx, infoflow.SetManagersRequest{GroupID: created.GroupID, RobotAgentIDs: []int64{env.agentID}})
+		return err
+	})
+	call("POST_im_group_modifyUserRemark", func() error {
+		_, err := client.IM.Group.ModifyUserRemark(ctx, infoflow.ModifyUserRemarkRequest{ToUserID: env.groupOwner, GroupID: strconv.FormatInt(created.GroupID, 10), Remark: "SDK smoke"})
+		return err
+	})
+	if failed {
+		for _, route := range fullGroupRoutes {
+			if states[route] == "blocked_not_run" {
+				states[route] = "blocked_prior_route_failure"
+			}
+		}
+		r.Status = "failed"
+	} else {
+		r.Status = "passed"
+	}
+	return r
+}
+
+func nonEmptyString(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return []string{value}
+}
+
+// fullGroupEvidence preserves a closed status matrix and attaches diagnostics
+// only to a route that actually failed. Diagnostics contain precisely the four
+// safe fields approved for real-service smoke; raw response bytes, targets and
+// request bodies never leave the adapter process.
+func fullGroupEvidence(states map[string]string, diagnostics map[string]map[string]any) map[string]any {
+	return smokeRouteEvidence("sdk_public_group_lifecycle_workspace", states, diagnostics)
+}
+
+func smokeRouteEvidence(method string, states map[string]string, diagnostics map[string]map[string]any) map[string]any {
+	return routeEvidence(method, states, diagnostics)
+}
+
+func routeEvidence(method string, states map[string]string, diagnostics map[string]map[string]any) map[string]any {
+	routes := make(map[string]map[string]any, len(fullGroupRoutes))
+	for route, status := range states {
+		entry := map[string]any{"status": status}
+		if diagnostic, ok := diagnostics[route]; ok {
+			entry["diagnostics"] = diagnostic
+		}
+		routes[route] = entry
+	}
+	return map[string]any{"method": method, "route_matrix": routes, "sensitive_values_redacted": true}
+}
+
+func groupEvidence(operations map[string]string) map[string]any {
+	return map[string]any{"method": "sdk_public_group_lifecycle_workspace", "operations": operations, "sensitive_values_redacted": true}
+}
+
+func cleanupFor(caseID string) string {
+	switch caseID {
+	case "robot.shortcut_commands.set.noop", "robot.shortcut_commands.append.restore", "robot.callback.update.restore":
+		return "manual_owner_cleanup_required"
+	default:
+		return "not_required"
+	}
+}
+
+func positiveID(value string) int64 {
+	id, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func agentID(getenv func(string) string) int64 { return positiveID(getenv("INFOFLOW_AGENT_ID")) }
+
+func safeMessage(kind string, now time.Time) string {
+	return "InfoFlow Go SDK safe-online " + kind + " smoke " + strconv.FormatInt(now.UnixMilli(), 10)
+}
+
+func streamingContents() map[string]any {
+	text := func(value string) map[string]string { return map[string]string{"type": "text", "content": value} }
+	return map[string]any{
+		"card_init": text("1"), "answer_summary": text("safe-online smoke"), "ai_markdown": text(""),
+		"status_info": text("safe-online smoke"), "thinking_aio": text(""), "think_star_img": text("ast/think_star_static.png"),
+		"think_status_img": text("ast/thinking_yes.png"), "think_status_color": text("#5C6473"), "think_status_text": text("safe-online smoke"),
+		"think_arrow_img": text("ast/arrow_down.png"), "think_layout_install": text("1"), "status_info_1_install": text("0"),
+		"flex_item_status_info_1_install": text("0"), "dc_print_end": text("1"),
+	}
+}
+
+func streamingCreatePayload(env environment, group bool, now time.Time) json.RawMessage {
+	clientID := now.UnixMilli()
+	receiverID, receiverType := any(env.userID), "user"
+	if group {
+		receiverID, receiverType = strconv.FormatInt(env.groupID, 10), "group"
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"contents": streamingContents(), "meta": map[string]any{"client_msg_id": clientID, "client_send_time": now.UnixMilli(), "interactivity_expire": 7776000, "interactivity_mode": "normal", "modify_expire": 7776000, "offline_notify_txt": "safe-online smoke", "template": map[string]any{"name": "streaming_render", "version": 30}},
+		"type": 1, "content_id": strconv.FormatInt(clientID, 10), "receiver_id": receiverID, "receiver_type": receiverType, "scene": "IM-server", "user_msg": false,
+	})
+	return payload
+}
+
+func streamingModifyToken(raw json.RawMessage) (string, error) {
+	var response struct {
+		Code string `json:"code"`
+		Data struct {
+			ModifyToken string `json:"modify_token"`
+			Receivers   []struct {
+				ModifyToken string `json:"modify_token"`
+			} `json:"receivers"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || response.Code != "ok" {
+		return "", errors.New("streaming create response is not successful")
+	}
+	if response.Data.ModifyToken != "" {
+		return response.Data.ModifyToken, nil
+	}
+	if len(response.Data.Receivers) > 0 && response.Data.Receivers[0].ModifyToken != "" {
+		return response.Data.Receivers[0].ModifyToken, nil
+	}
+	return "", errors.New("streaming response lacks modify token")
+}
+
+func streamingUserUpdatePayload(env environment, token string) json.RawMessage {
+	payload, _ := json.Marshal(map[string]any{"modify_token": token, "new_personal_msg_content": []any{map[string]any{"user_ids": []string{env.userID}, "personal_msg_content": streamingContents(), "notify_msg_content": nil}}})
+	return payload
+}
+
+func streamingGroupUpdatePayload(env environment, token string) json.RawMessage {
+	payload, _ := json.Marshal(map[string]any{"modify_token": token, "new_dynamic_msg_content": streamingContents(), "version": 111, "notify_list": []any{map[string]any{"to_type": 2, "to_ids": []string{strconv.FormatInt(env.groupID, 10)}}}})
+	return payload
+}
+
+func streamingResponseOK(raw json.RawMessage) bool {
+	var response struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(raw, &response) == nil && response.Code == "ok"
+}
+
+// serialRoundTripper throttles every actual request, including the implicit
+// token request before a public SDK call. It deliberately does not retry.
+// A fresh adapter process still waits after every case result, while this
+// transport covers multi-request cases such as send+revoke and create+update.
+type serialRoundTripper struct {
+	base     http.RoundTripper
+	interval time.Duration
+	mu       sync.Mutex
+	last     time.Time
+}
+
+type requestCounter struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (counter *requestCounter) add() {
+	if counter == nil {
+		return
+	}
+	counter.mu.Lock()
+	counter.count++
+	counter.mu.Unlock()
+}
+
+func (counter *requestCounter) Value() int {
+	if counter == nil {
+		return 0
+	}
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	return counter.count
+}
+
+type countedRoundTripper struct {
+	base    http.RoundTripper
+	counter *requestCounter
+}
+
+func countedHTTPClient(interval time.Duration, counter *requestCounter) *http.Client {
+	return &http.Client{Transport: &countedRoundTripper{
+		base:    &serialRoundTripper{base: http.DefaultTransport, interval: interval},
+		counter: counter,
+	}}
+}
+
+func (transport *countedRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	if transport == nil || transport.base == nil {
+		return nil, errors.New("counted transport is unavailable")
+	}
+	transport.counter.add()
+	return transport.base.RoundTrip(request)
+}
+
+func throttledHTTPClient(interval time.Duration) *http.Client {
+	return &http.Client{Transport: &serialRoundTripper{base: http.DefaultTransport, interval: interval}}
+}
+
+type workflowCaptureTransport struct {
+	base  http.RoundTripper
+	trace *workflowTrace
+}
+
+func capturedWorkflowHTTPClient(interval time.Duration, trace *workflowTrace) *http.Client {
+	return &http.Client{Transport: &workflowCaptureTransport{
+		base:  &serialRoundTripper{base: http.DefaultTransport, interval: interval},
+		trace: trace,
+	}}
+}
+
+func (t *workflowCaptureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if t == nil || t.base == nil {
+		return nil, errors.New("workflow capture transport is unavailable")
+	}
+	if t.trace != nil && strings.HasSuffix(request.URL.Path, "/robot2c/auth/grant") {
+		var body []byte
+		if request.Body != nil {
+			body, _ = io.ReadAll(request.Body)
+			_ = request.Body.Close()
+		}
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		t.trace.mu.Lock()
+		t.trace.grantRequest = map[string]any{
+			"method": request.Method,
+			"path":   request.URL.Path,
+			"header_names": map[string]any{
+				"Content-Type":  request.Header.Get("Content-Type") != "",
+				"Authorization": request.Header.Get("Authorization") != "",
+				"Ugate-Token":   request.Header.Get("Ugate-Token") != "",
+				"Robot2c-Token": request.Header.Get("Robot2c-Token") != "",
+			},
+			"body_shape":                redactedJSONShape(body),
+			"sensitive_values_redacted": true,
+		}
+		t.trace.mu.Unlock()
+		t.trace.mark("grant.request", time.Now())
+	}
+	response, err := t.base.RoundTrip(request)
+	if response == nil || t.trace == nil || !strings.HasSuffix(request.URL.Path, "/robot2c/auth/grant") {
+		return response, err
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	if readErr == nil {
+		var decoded any
+		_ = json.Unmarshal(body, &decoded)
+		match := authAlreadyGrantedMatch(decoded)
+		t.trace.mu.Lock()
+		t.trace.grantResponse = map[string]any{
+			"http_status":               response.StatusCode,
+			"request_id_present":        requestIDLikePresent(decoded) || response.Header.Get("X-Request-Id") != "" || response.Header.Get("Request-Id") != "" || response.Header.Get("LOGID") != "" || response.Header.Get("X-LOGID") != "",
+			"envelope_shape":            redactedJSONShape(body),
+			"token_present":             tokenLikePresent(decoded),
+			"sensitive_values_redacted": true,
+		}
+		t.trace.authMatch = match
+		t.trace.mu.Unlock()
+		t.trace.mark("grant.response", time.Now())
+	}
+	return response, err
+}
+
+func requestIDLikePresent(value any) bool {
+	switch current := value.(type) {
+	case map[string]any:
+		for key, child := range current {
+			lower := strings.ToLower(key)
+			if lower == "requestid" || lower == "request_id" || lower == "logid" || lower == "log_id" {
+				return child != nil && strings.TrimSpace(fmt.Sprint(child)) != ""
+			}
+			if requestIDLikePresent(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range current {
+			if requestIDLikePresent(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func tokenLikePresent(value any) bool {
+	switch current := value.(type) {
+	case map[string]any:
+		for key, child := range current {
+			if strings.Contains(strings.ToLower(key), "token") && child != nil && strings.TrimSpace(fmt.Sprint(child)) != "" {
+				return true
+			}
+			if tokenLikePresent(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range current {
+			if tokenLikePresent(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t *serialRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.mu.Lock()
+	if wait := t.interval - time.Since(t.last); wait > 0 {
+		time.Sleep(wait)
+	}
+	t.last = time.Now()
+	t.mu.Unlock()
+	return t.base.RoundTrip(request)
+}
+
+func baseResult(c smokeCase, runID, status, cleanup, reason string) result {
+	return result{SchemaVersion: 1, RunID: runID, Language: "go", CaseID: c.CaseID, RouteID: c.RouteID, Status: status, CleanupStatus: cleanup, Evidence: evidence("adapter", reason)}
+}
+func evidence(method, classification string) map[string]any {
+	return map[string]any{"method": method, "classification": classification, "sensitive_values_redacted": true}
+}
+
+// failureEvidence keeps live failures within the owner-approved four-field
+// diagnostic boundary. The method label identifies the exercised public SDK
+// surface but does not reveal targets, request payloads, or raw responses.
+func failureEvidence(method string, err error) map[string]any {
+	diagnostics := platformDiagnosticEvidence(err)
+	if diagnostics["request_id"] != "absent" {
+		diagnostics["request_id"] = "redacted_present"
+	}
+	return map[string]any{
+		"method":                    method,
+		"diagnostics":               diagnostics,
+		"sensitive_values_redacted": true,
+	}
+}
+
+// createDiagnosticEvidence is deliberately closed-schema: it reads an error
+// only to extract platform code/message and request correlation fields, then
+// discards the response. It never serializes raw bodies, request payloads,
+// identifiers for people/groups, or credentials.
+func createDiagnosticEvidence(err error) map[string]any {
+	// This diagnostic intentionally has a tighter output schema than every
+	// other smoke case.  Its only permitted values are the four fields the
+	// owner authorized.  Missing values are explicit rather than guessed.
+	result := map[string]any{
+		"http_status":      "absent",
+		"platform_errcode": "absent",
+		"platform_errmsg":  "absent",
+		"request_id":       "absent",
+	}
+	var authErr *sdkerrors.AuthError
+	if errors.As(err, &authErr) {
+		if strings.TrimSpace(authErr.Code) != "" {
+			result["platform_errcode"] = authErr.Code
+		}
+		result["platform_errmsg"] = sanitizeDiagnosticMessage(authErr.Message)
+		mergeRequestCorrelation(result, authErr.RawJSON())
+		return result
+	}
+	var business *sdkerrors.BusinessError
+	if errors.As(err, &business) {
+		if strings.TrimSpace(business.Code) != "" {
+			result["platform_errcode"] = business.Code
+		}
+		result["platform_errmsg"] = sanitizeDiagnosticMessage(business.Message)
+		mergeRequestCorrelation(result, business.RawJSON())
+		return result
+	}
+	var httpErr *sdkerrors.HTTPError
+	if errors.As(err, &httpErr) {
+		result["http_status"] = httpErr.StatusCode
+		mergePlatformEnvelope(result, httpErr.Body())
+		return result
+	}
+	var malformed *sdkerrors.MalformedResponseError
+	if errors.As(err, &malformed) {
+		mergePlatformEnvelope(result, malformed.RawResponse())
+	}
+	return result
+}
+
+// platformDiagnosticEvidence is the owner-authorized, closed schema used by
+// the create-to-disband diagnostic. Keep its keys aligned with the task
+// contract and explicitly mark every unavailable field as absent.
+func platformDiagnosticEvidence(err error) map[string]any {
+	legacy := createDiagnosticEvidence(err)
+	httpStatus := "absent"
+	if status, ok := legacy["http_status"].(int); ok && status > 0 {
+		httpStatus = strconv.Itoa(status)
+	}
+	result := map[string]any{
+		"http_status":      httpStatus,
+		"platform_code":    legacy["platform_errcode"],
+		"platform_message": legacy["platform_errmsg"],
+		"request_id":       legacy["request_id"],
+	}
+	var business *sdkerrors.BusinessError
+	if errors.As(err, &business) && safeRequestID(business.RequestID) {
+		result["request_id"] = business.RequestID
+	}
+	var malformed *sdkerrors.MalformedResponseError
+	if errors.As(err, &malformed) && safeRequestID(malformed.RequestID) {
+		result["request_id"] = malformed.RequestID
+	}
+	return result
+}
+
+func mergeRequestCorrelation(result map[string]any, raw []byte) {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(raw, &envelope) != nil {
+		return
+	}
+	for _, key := range []string{"requestId", "request_id", "logid", "logId"} {
+		var value string
+		if json.Unmarshal(envelope[key], &value) == nil && safeRequestID(value) {
+			result["request_id"] = value
+			return
+		}
+	}
+}
+
+func mergePlatformEnvelope(result map[string]any, raw []byte) {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(raw, &envelope) != nil {
+		return
+	}
+	if result["platform_errcode"] == "absent" {
+		for _, key := range []string{"errcode", "code", "bizCode"} {
+			var stringCode string
+			if json.Unmarshal(envelope[key], &stringCode) == nil && stringCode != "" && !strings.EqualFold(stringCode, "ok") {
+				result["platform_errcode"] = stringCode
+				break
+			}
+			var numericCode int64
+			if json.Unmarshal(envelope[key], &numericCode) == nil && numericCode != 0 {
+				result["platform_errcode"] = strconv.FormatInt(numericCode, 10)
+				break
+			}
+		}
+	}
+	if result["platform_errmsg"] == "absent" {
+		for _, key := range []string{"errmsg", "message", "msg"} {
+			var message string
+			if json.Unmarshal(envelope[key], &message) == nil && message != "" {
+				result["platform_errmsg"] = sanitizeDiagnosticMessage(message)
+				break
+			}
+		}
+	}
+	mergeRequestCorrelation(result, raw)
+}
+
+func safeRequestID(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	diagnosticEmail      = regexp.MustCompile(`(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`)
+	diagnosticOwnerValue = regexp.MustCompile(`(?i)\b(groupOwner|owner)\s*[:=]\s*[^\s,;]+`)
+	diagnosticGroupID    = regexp.MustCompile(`(?i)\b(groupId|chatId)\s*[:=]\s*\d+`)
+	diagnosticLongNumber = regexp.MustCompile(`\b\d{7,}\b`)
+)
+
+func sanitizeDiagnosticMessage(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "absent"
+	}
+	value = diagnosticEmail.ReplaceAllString(value, "[redacted-email]")
+	value = diagnosticOwnerValue.ReplaceAllString(value, "owner=[redacted-owner]")
+	value = diagnosticGroupID.ReplaceAllString(value, "groupId=[redacted-group-id]")
+	return diagnosticLongNumber.ReplaceAllString(value, "[redacted-number]")
+}
+func classify(error) string                  { return "sdk_or_platform_error_redacted" }
+func write(output io.Writer, r result) error { return json.NewEncoder(output).Encode(r) }
