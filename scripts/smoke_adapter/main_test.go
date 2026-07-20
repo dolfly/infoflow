@@ -393,9 +393,10 @@ func TestCreateDiagnosticEvidenceIsClosedAndKeepsAllowedFields(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("diagnostic fields = %#v, want exactly four", got)
 	}
-	if got["platform_errcode"] != "4031" || got["platform_errmsg"] != "owner is not eligible" || got["request_id"] != "rq-123" {
+	if got["platform_errcode"] != "4031" || got["platform_errmsg"] != "owner is not eligible" || got["request_id_present"] != true {
 		t.Fatalf("evidence=%#v", got)
 	}
+	assertNoRequestIDValue(t, got)
 	serialized := fmt.Sprint(got)
 	for _, forbidden := range []string{"owner@baidu.com", "groupId", "\"data\""} {
 		if strings.Contains(serialized, forbidden) {
@@ -407,9 +408,10 @@ func TestCreateDiagnosticEvidenceIsClosedAndKeepsAllowedFields(t *testing.T) {
 func TestCreateDiagnosticEvidenceMarksAbsentAndRedactsMessageEmail(t *testing.T) {
 	err := sdkerrors.NewBusiness("", "owner owner@baidu.com is not eligible", nil)
 	got := createDiagnosticEvidence(err)
-	if got["http_status"] != "absent" || got["platform_errcode"] != "absent" || got["request_id"] != "absent" {
+	if got["http_status"] != "absent" || got["platform_errcode"] != "absent" || got["request_id_present"] != false {
 		t.Fatalf("absent fields = %#v", got)
 	}
+	assertNoRequestIDValue(t, got)
 	if got["platform_errmsg"] != "owner [redacted-email] is not eligible" {
 		t.Fatalf("message = %#v", got["platform_errmsg"])
 	}
@@ -418,17 +420,19 @@ func TestCreateDiagnosticEvidenceMarksAbsentAndRedactsMessageEmail(t *testing.T)
 func TestCreateDiagnosticEvidenceDoesNotTreatSuccessMarkerAsPlatformError(t *testing.T) {
 	err := sdkerrors.NewMalformed("create group result is incomplete", []byte(`{"code":"ok","data":{}}`), nil)
 	got := createDiagnosticEvidence(err)
-	if got["platform_errcode"] != "absent" || got["platform_errmsg"] != "absent" || got["request_id"] != "absent" {
+	if got["platform_errcode"] != "absent" || got["platform_errmsg"] != "absent" || got["request_id_present"] != false {
 		t.Fatalf("success marker was misclassified: %#v", got)
 	}
+	assertNoRequestIDValue(t, got)
 }
 
 func TestCreateDiagnosticEvidenceIncludesAuthEnvelopeWithoutRawBody(t *testing.T) {
 	err := sdkerrors.NewAuth("401", "application is disabled", []byte(`{"request_id":"rq_456","owner":"owner@baidu.com"}`))
 	got := createDiagnosticEvidence(err)
-	if got["platform_errcode"] != "401" || got["platform_errmsg"] != "application is disabled" || got["request_id"] != "rq_456" {
+	if got["platform_errcode"] != "401" || got["platform_errmsg"] != "application is disabled" || got["request_id_present"] != true {
 		t.Fatalf("evidence=%#v", got)
 	}
+	assertNoRequestIDValue(t, got)
 	if strings.Contains(fmt.Sprint(got), "owner@baidu.com") {
 		t.Fatalf("diagnostic leaked auth raw body: %v", got)
 	}
@@ -440,9 +444,10 @@ func TestRouteDiagnosticsKeepExactlyFourSafeFields(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("diagnostic fields = %#v, want exactly four", got)
 	}
-	if got["http_status"] != "absent" || got["platform_code"] != "321" || got["request_id"] != "rq-321" {
+	if got["http_status"] != "absent" || got["platform_code"] != "321" || got["request_id_present"] != true {
 		t.Fatalf("diagnostic=%#v", got)
 	}
+	assertNoRequestIDValue(t, got)
 	message := got["platform_message"].(string)
 	for _, forbidden := range []string{"12345678", "owner@baidu.com", "groupId=12345678"} {
 		if strings.Contains(message, forbidden) {
@@ -476,7 +481,7 @@ func TestRobotDetailUsesPublicMethod(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "failed" || got.Evidence["method"] != "sdk_public_robot_get_info" {
+	if got.Status != "failed" || got.Evidence["method"] != "sdk_public_robot_get_info" || got.Evidence["request_interval_seconds"] != 0.8 || got.Evidence["request_interval_enforced"] != true {
 		t.Fatalf("unexpected result: %#v", got)
 	}
 }
@@ -513,7 +518,7 @@ func TestReadEnvironmentAllowsUserOnlyCaseWithoutGroup(t *testing.T) {
 	}
 }
 
-func TestReadEnvironmentDefaultsToHalfSecond(t *testing.T) {
+func TestReadEnvironmentDefaultsToEightTenthsSecond(t *testing.T) {
 	env, err := readEnvironment(func(key string) string {
 		switch key {
 		case "INFOFLOW_APP_KEY":
@@ -526,8 +531,141 @@ func TestReadEnvironmentDefaultsToHalfSecond(t *testing.T) {
 			return ""
 		}
 	})
-	if err != nil || env.interval != 500*time.Millisecond || env.allowGroupContinuation || env.includeRawResponse || env.correlationDiagnostics || env.summaryTimeout != 600*time.Second || env.meetingEndTimeout != 900*time.Second {
+	if err != nil || env.interval != 800*time.Millisecond || env.allowGroupContinuation || env.includeRawResponse || env.correlationDiagnostics || env.summaryTimeout != 600*time.Second || env.meetingEndTimeout != 900*time.Second {
 		t.Fatalf("interval=%s continuation=%t raw_response=%t correlation_diagnostics=%t summary_timeout=%s meeting_end_timeout=%s err=%v", env.interval, env.allowGroupContinuation, env.includeRawResponse, env.correlationDiagnostics, env.summaryTimeout, env.meetingEndTimeout, err)
+	}
+}
+
+func TestSafeOnlineIntervalRejectsLessThanEightTenthsSecond(t *testing.T) {
+	_, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_REQUEST_INTERVAL_SECONDS":
+			return "0.79"
+		default:
+			return ""
+		}
+	})
+	if err == nil {
+		t.Fatal("interval below 0.8 seconds was accepted")
+	}
+}
+
+func TestShortcutMutationCasesSnapshotAndRestoreThroughPublicMethods(t *testing.T) {
+	fixedNow := time.UnixMilli(1723456789012)
+	wantTemporaryName := "codex-smoke-1723456789012"
+	for _, test := range []struct {
+		caseID string
+		want   string
+		sleeps int
+	}{
+		{"robot.shortcut_commands.set.noop", "/api/v1/auth/app_access_token,/api/v1/robot/commands/get,/api/v1/robot/commands/set", 1},
+		{"robot.shortcut_commands.append.restore", "/api/v1/auth/app_access_token,/api/v1/robot/commands/get,/api/v1/robot/commands/append,/api/v1/robot/commands/set", 2},
+	} {
+		t.Run(test.caseID, func(t *testing.T) {
+			var routes []string
+			appendName := ""
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				routes = append(routes, r.URL.Path)
+				switch r.URL.Path {
+				case "/api/v1/auth/app_access_token":
+					writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+				case "/api/v1/robot/commands/get":
+					writeAdapterJSON(w, `{"code":"ok","data":{"errcode":200,"data":{"all_commands":[{"type":1,"commands":[{"name":"existing","description":"existing description"}]}]}}}`)
+				case "/api/v1/robot/commands/set":
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if groups, ok := body["all_commands"].([]any); !ok || len(groups) != 1 {
+						t.Fatalf("restore body=%#v", body)
+					}
+					writeAdapterJSON(w, `{"code":"ok","data":{"errcode":200,"data":{}}}`)
+				case "/api/v1/robot/commands/append":
+					var body struct {
+						AllCommands []infoflow.ShortcutCommandGroup `json:"all_commands"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					if len(body.AllCommands) != 1 || len(body.AllCommands[0].Commands) != 1 {
+						t.Fatalf("append body=%#v", body)
+					}
+					appendName = body.AllCommands[0].Commands[0].Name
+					writeAdapterJSON(w, `{"code":"ok","data":{"errcode":200,"data":{}}}`)
+				default:
+					t.Fatalf("unexpected route %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sleeps []time.Duration
+			r := runShortcutCommandsCase(context.Background(), client, environment{interval: 800 * time.Millisecond}, smokeCase{CaseID: test.caseID, RouteID: "route"}, func() time.Time { return fixedNow }, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+			if r.Status != "passed" || r.CleanupStatus != "completed" || strings.Join(routes, ",") != test.want {
+				t.Fatalf("result=%#v routes=%v", r, routes)
+			}
+			if len(sleeps) != test.sleeps {
+				t.Fatalf("sleeps=%v", sleeps)
+			}
+			for _, delay := range sleeps {
+				if delay != 800*time.Millisecond {
+					t.Fatalf("delay=%s", delay)
+				}
+			}
+			if test.caseID == "robot.shortcut_commands.append.restore" {
+				if appendName != wantTemporaryName || len(appendName) > 100 {
+					t.Fatalf("temporary append name = %q", appendName)
+				}
+				for _, char := range appendName {
+					if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-') {
+						t.Fatalf("temporary append name contains disallowed character %q: %q", char, appendName)
+					}
+				}
+			}
+			serialized := fmt.Sprint(r.Evidence)
+			if strings.Contains(serialized, "existing") || strings.Contains(serialized, "fixture") {
+				t.Fatalf("evidence leaked command/token content: %s", serialized)
+			}
+		})
+	}
+}
+
+func TestGroupStreamingUpdateCreatesStateBeforeUpdate(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/msg/sender/interactivity_msg":
+			writeAdapterJSON(w, `{"code":"ok","data":{"modify_token":"memory-only-token"}}`)
+		case "/api/v1/msg/modifier/dynamic_content":
+			writeAdapterJSON(w, `{"code":"ok"}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sleeps []time.Duration
+	r := runStreamingCardCase(context.Background(), client, environment{groupID: 101, interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.streaming_card.update.group", RouteID: "POST_im_streaming_card_update_group"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.Status != "passed" || strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/msg/sender/interactivity_msg,/api/v1/msg/modifier/dynamic_content" {
+		t.Fatalf("result=%#v routes=%v", r, routes)
+	}
+	if !reflect.DeepEqual(sleeps, []time.Duration{800 * time.Millisecond}) {
+		t.Fatalf("sleeps=%v", sleeps)
+	}
+	if strings.Contains(fmt.Sprint(r.Evidence), "memory-only-token") || r.Evidence["sensitive_values_redacted"] != true {
+		t.Fatalf("evidence leaked token: %#v", r.Evidence)
 	}
 }
 
@@ -919,9 +1057,10 @@ func TestSharedDisposableCommunicationGroupContinuesOnlyAfterCleanup(t *testing.
 	}
 	failed := failureEvidence("sdk_public_test", sdkerrors.NewBusiness("321", "owner owner@baidu.com blocked", []byte(`{"request_id":"rq-321"}`)))
 	failureDiagnostics := failed["diagnostics"].(map[string]any)
-	if len(failureDiagnostics) != 4 || failureDiagnostics["platform_code"] != "321" || failureDiagnostics["request_id"] != "redacted_present" || strings.Contains(fmt.Sprint(failed), "owner@baidu.com") {
+	if len(failureDiagnostics) != 4 || failureDiagnostics["platform_code"] != "321" || failureDiagnostics["request_id_present"] != true || strings.Contains(fmt.Sprint(failed), "owner@baidu.com") {
 		t.Fatalf("failure evidence=%#v", failed)
 	}
+	assertNoRequestIDValue(t, failureDiagnostics)
 }
 
 func TestSharedDisposableCommunicationGroupAlwaysAuditsCleanupFailure(t *testing.T) {
@@ -959,9 +1098,10 @@ func TestSharedDisposableCommunicationGroupAlwaysAuditsCleanupFailure(t *testing
 		t.Fatalf("workflows=%#v", workflows)
 	}
 	diagnostics := workflows[0]["route_matrix"].(map[string]map[string]any)["POST_robot_group_disband"]["diagnostics"].(map[string]any)
-	if len(diagnostics) != 4 || diagnostics["http_status"] != "500" || diagnostics["platform_code"] != "4031" || diagnostics["request_id"] != "cleanup-1" || strings.Contains(fmt.Sprint(diagnostics), "owner@baidu.com") {
+	if len(diagnostics) != 4 || diagnostics["http_status"] != "500" || diagnostics["platform_code"] != "4031" || diagnostics["request_id_present"] != true || strings.Contains(fmt.Sprint(diagnostics), "owner@baidu.com") {
 		t.Fatalf("diagnostics=%#v", diagnostics)
 	}
+	assertNoRequestIDValue(t, diagnostics)
 }
 
 type countingTransport struct{ calls int }
@@ -1101,9 +1241,10 @@ func TestUserUGateCalendarSuiteReturnsRedactedCreateDiagnostics(t *testing.T) {
 		t.Fatalf("status=%q result=%#v", r.Status, r)
 	}
 	diagnostics, ok := r.Evidence["diagnostics"].(map[string]any)
-	if !ok || diagnostics["http_status"] != "400" || diagnostics["platform_code"] != "4001" || diagnostics["request_id"] != "req-create" {
+	if !ok || diagnostics["http_status"] != "400" || diagnostics["platform_code"] != "4001" || diagnostics["request_id_present"] != true {
 		t.Fatalf("diagnostics=%#v", r.Evidence["diagnostics"])
 	}
+	assertNoRequestIDValue(t, diagnostics)
 	if strings.Contains(fmt.Sprint(diagnostics), "owner@baidu.com") {
 		t.Fatalf("diagnostics leaked owner: %#v", diagnostics)
 	}
@@ -1269,9 +1410,10 @@ func TestFullDisposableGroupStopsAfterFirstRouteFailureAndDisbands(t *testing.T)
 		t.Fatalf("matrix=%#v", matrix)
 	}
 	diagnostics, ok := matrix["POST_robot_group_getGroupInfo"]["diagnostics"].(map[string]any)
-	if !ok || len(diagnostics) != 4 || diagnostics["platform_code"] != "321" || diagnostics["platform_message"] != "blocked" || diagnostics["http_status"] != "absent" || diagnostics["request_id"] != "absent" {
+	if !ok || len(diagnostics) != 4 || diagnostics["platform_code"] != "321" || diagnostics["platform_message"] != "blocked" || diagnostics["http_status"] != "absent" || diagnostics["request_id_present"] != false {
 		t.Fatalf("route diagnostics=%#v", diagnostics)
 	}
+	assertNoRequestIDValue(t, diagnostics)
 	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/disband" {
 		t.Fatalf("routes=%v", routes)
 	}
@@ -1443,9 +1585,10 @@ func TestCreateDisbandDiagnosticKeepsExactlyFourSafeFields(t *testing.T) {
 	if r.Status != "failed" || r.CleanupStatus != "cleanup_failed_needs_owner_attention" {
 		t.Fatalf("result=%#v", r)
 	}
-	if len(r.Evidence) != 4 || r.Evidence["http_status"] != "500" || r.Evidence["platform_code"] != "4031" || r.Evidence["platform_message"] != "owner [redacted-email] blocked" || r.Evidence["request_id"] != "diag-1" {
+	if len(r.Evidence) != 4 || r.Evidence["http_status"] != "500" || r.Evidence["platform_code"] != "4031" || r.Evidence["platform_message"] != "owner [redacted-email] blocked" || r.Evidence["request_id_present"] != true {
 		t.Fatalf("evidence=%#v", r.Evidence)
 	}
+	assertNoRequestIDValue(t, r.Evidence)
 	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/disband" {
 		t.Fatalf("routes=%v", routes)
 	}
@@ -1454,4 +1597,11 @@ func TestCreateDisbandDiagnosticKeepsExactlyFourSafeFields(t *testing.T) {
 func writeAdapterJSON(w http.ResponseWriter, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, body)
+}
+
+func assertNoRequestIDValue(t *testing.T, evidence map[string]any) {
+	t.Helper()
+	if _, exists := evidence["request_id"]; exists {
+		t.Fatalf("diagnostic contains forbidden request_id value field: %#v", evidence)
+	}
 }

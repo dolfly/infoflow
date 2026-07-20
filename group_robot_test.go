@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,22 +129,23 @@ func TestCreateGroupBFlexRetainsExistingNestedCreateShape(t *testing.T) {
 func TestGroupWorkbenchRequestShapes(t *testing.T) {
 	tests := []struct {
 		path, method string
+		response     string
 		call         func(*Client) error
 		check        func(map[string]any) bool
 	}{
-		{"/api/v1/robot/group/updateName", http.MethodPost, func(c *Client) error {
+		{"/api/v1/robot/group/updateName", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
 			_, e := c.Bot.IM.Group.UpdateName(context.Background(), UpdateGroupNameRequest{GroupID: 7, Name: "n"})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["name"] == "n" }},
-		{"/api/v1/im/group/quit", http.MethodPost, func(c *Client) error {
+		{"/api/v1/im/group/quit", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
 			_, e := c.Bot.IM.Group.Quit(context.Background(), GroupIDRequest{GroupID: 7})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) }},
-		{"/api/v1/im/group/sidebar", http.MethodPut, func(c *Client) error {
+		{"/api/v1/im/group/sidebar", http.MethodPut, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
 			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: 1, CustomSidebar: 0})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["sidebarLink"] == "https://x" }},
-		{"/api/v1/im/group/managers/set", http.MethodPost, func(c *Client) error {
+		{"/api/v1/im/group/managers/set", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
 			_, e := c.Bot.IM.Group.SetManagers(context.Background(), SetManagersRequest{GroupID: 7, UserEmails: []string{"member@example.com"}, RobotAgentIDs: []int64{}})
 			return e
 		}, func(b map[string]any) bool {
@@ -151,7 +153,7 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 			robots, robotsOK := b["robotAgentIds"].([]any)
 			return b["groupId"] == float64(7) && usersOK && len(users) == 1 && users[0] == "member@example.com" && robotsOK && len(robots) == 0
 		}},
-		{"/api/v1/robot/commands/set", http.MethodPost, func(c *Client) error {
+		{"/api/v1/robot/commands/set", http.MethodPost, `{"code":"ok","data":{"errcode":200,"errmsg":"success","data":{}}}`, func(c *Client) error {
 			_, e := c.Bot.Robot.SetShortcutCommands(context.Background(), []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}})
 			return e
 		}, func(b map[string]any) bool { return len(b["all_commands"].([]any)) == 1 }},
@@ -167,13 +169,102 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 				if !tt.check(b) {
 					t.Fatalf("body=%#v", b)
 				}
-				writeJSON(w, 200, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+				writeJSON(w, 200, tt.response)
 			})
 			defer s.Close()
 			if e := tt.call(newFixtureClient(t, s, time.Now)); e != nil {
 				t.Fatal(e)
 			}
 		})
+	}
+}
+
+func TestShortcutCommandRoutesAcceptNestedErrcode200(t *testing.T) {
+	commands := []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}}
+	tests := []struct {
+		name string
+		path string
+		call func(*Client) error
+	}{
+		{"get", "/api/v1/robot/commands/get", func(c *Client) error {
+			_, err := c.Bot.Robot.GetShortcutCommands(context.Background())
+			return err
+		}},
+		{"set", "/api/v1/robot/commands/set", func(c *Client) error {
+			_, err := c.Bot.Robot.SetShortcutCommands(context.Background(), commands)
+			return err
+		}},
+		{"append", "/api/v1/robot/commands/append", func(c *Client) error {
+			_, err := c.Bot.Robot.AppendShortcutCommands(context.Background(), commands)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tt.path || r.Method != http.MethodPost {
+					t.Fatalf("%s %s", r.Method, r.URL.Path)
+				}
+				writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":200,"errmsg":"success","data":{"all_commands":[]}}}`)
+			})
+			defer s.Close()
+			if err := tt.call(newFixtureClient(t, s, time.Now)); err != nil {
+				t.Fatalf("shortcut %s returned error for errcode 200: %v", tt.name, err)
+			}
+		})
+	}
+}
+
+func TestShortcutCommandRoutesRejectOtherNestedErrcodes(t *testing.T) {
+	commands := []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}}
+	tests := []struct {
+		name string
+		path string
+		call func(*Client) error
+	}{
+		{"get", "/api/v1/robot/commands/get", func(c *Client) error {
+			_, err := c.Bot.Robot.GetShortcutCommands(context.Background())
+			return err
+		}},
+		{"set", "/api/v1/robot/commands/set", func(c *Client) error {
+			_, err := c.Bot.Robot.SetShortcutCommands(context.Background(), commands)
+			return err
+		}},
+		{"append", "/api/v1/robot/commands/append", func(c *Client) error {
+			_, err := c.Bot.Robot.AppendShortcutCommands(context.Background(), commands)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tt.path || r.Method != http.MethodPost {
+					t.Fatalf("%s %s", r.Method, r.URL.Path)
+				}
+				writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":201,"errmsg":"rejected","data":{}}}`)
+			})
+			defer s.Close()
+			err := tt.call(newFixtureClient(t, s, time.Now))
+			var business *BusinessError
+			if !errors.As(err, &business) || business.Code != "201" || business.Message != "rejected" {
+				t.Fatalf("shortcut %s error = %#v, want BusinessError code 201", tt.name, err)
+			}
+		})
+	}
+}
+
+func TestUnrelatedRobotRouteStillRejectsNestedErrcode200(t *testing.T) {
+	s := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/imRobot/detail" || r.Method != http.MethodPost {
+			t.Fatalf("%s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":200,"errmsg":"not a success policy for this route","data":{}}}`)
+	})
+	defer s.Close()
+	_, err := newFixtureClient(t, s, time.Now).Bot.Robot.GetInfo(context.Background())
+	var business *BusinessError
+	if !errors.As(err, &business) || business.Code != "200" {
+		t.Fatalf("error = %#v, want BusinessError code 200", err)
 	}
 }
 
@@ -206,5 +297,57 @@ func TestGroupWorkbenchLocalValidation(t *testing.T) {
 	r := &RobotService{}
 	if _, e := r.SetShortcutCommands(context.Background(), []ShortcutCommandGroup{{Type: 5}}); e == nil {
 		t.Fatal("expected command validation")
+	}
+}
+
+func TestShortcutCommandRoutesAcceptEmptyCommandsForSupportedType(t *testing.T) {
+	var routes []string
+	s := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		if r.Method != http.MethodPost {
+			t.Fatalf("method = %s", r.Method)
+		}
+		var body struct {
+			AllCommands []ShortcutCommandGroup `json:"all_commands"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.AllCommands) != 1 || body.AllCommands[0].Type != 1 || body.AllCommands[0].Commands == nil || len(body.AllCommands[0].Commands) != 0 {
+			t.Fatalf("body = %#v, want one supported group with an empty commands array", body)
+		}
+		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":200,"errmsg":"success","data":{}}}`)
+	})
+	defer s.Close()
+	client := newFixtureClient(t, s, time.Now)
+	empty := []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{}}}
+	if _, err := client.Bot.Robot.SetShortcutCommands(context.Background(), empty); err != nil {
+		t.Fatalf("set empty commands: %v", err)
+	}
+	if _, err := client.Bot.Robot.AppendShortcutCommands(context.Background(), empty); err != nil {
+		t.Fatalf("append empty commands: %v", err)
+	}
+	if got := strings.Join(routes, ","); got != "/api/v1/robot/commands/set,/api/v1/robot/commands/append" {
+		t.Fatalf("routes = %s", got)
+	}
+}
+
+func TestShortcutCommandValidationStillRejectsInvalidGroupsAndEntries(t *testing.T) {
+	tests := []struct {
+		name     string
+		commands []ShortcutCommandGroup
+	}{
+		{"unsupported type", []ShortcutCommandGroup{{Type: 5, Commands: []ShortcutCommand{}}}},
+		{"blank name", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "", Description: "show"}}}}},
+		{"blank description", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: ""}}}}},
+		{"name too long", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: strings.Repeat("n", 101), Description: "show"}}}}},
+		{"description too long", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: strings.Repeat("d", 101)}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := validCommands(tt.commands); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
 	}
 }

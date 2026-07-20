@@ -25,6 +25,12 @@ build:
 test: prepare
 	go test -race -timeout=120s -v -cover $(GOPKGS) -coverprofile=coverage.out | tee unittest.txt
 
+# Execute a control-plane resolved regression plan. PLAN and OUT must be
+# absolute paths so evidence cannot accidentally land in the source tree.
+regression-test:
+	@test -n "$(PLAN)" -a -n "$(OUT)" || (echo "usage: make regression-test PLAN=/absolute/plan.json OUT=/absolute/result.json" >&2; exit 2)
+	go run ./scripts/regression_test --plan "$(PLAN)" --out "$(OUT)"
+
 # make package
 package:
 	rm -rf $(OUTDIR)
@@ -37,4 +43,4 @@ clean:
 	rm -rf $(OUTDIR)
 
 # avoid filename conflict and speed up build
-.PHONY: all prepare compile test package clean build
+.PHONY: all prepare compile test regression-test package clean build

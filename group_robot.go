@@ -117,6 +117,10 @@ func validGroupID(ctx context.Context, id int64) error {
 	return nil
 }
 func (s *GroupService) call(ctx context.Context, route string, body any) (RawResult, error) {
+	return s.callWithResponseValidator(ctx, route, body, success)
+}
+
+func (s *GroupService) callWithResponseValidator(ctx context.Context, route string, body any, validate func([]byte) error) (RawResult, error) {
 	if ctx == nil {
 		return RawResult{}, sdkerrors.NewConfig("context", "must not be nil")
 	}
@@ -128,12 +132,20 @@ func (s *GroupService) call(ctx context.Context, route string, body any) (RawRes
 	if e != nil {
 		return RawResult{}, e
 	}
-	if e = success(raw); e != nil {
+	if e = validate(raw); e != nil {
 		return RawResult{}, e
 	}
 	return RawResult{append(json.RawMessage(nil), raw...)}, nil
 }
 func success(raw []byte) error {
+	return successWithNestedErrcode(raw, 0)
+}
+
+func shortcutCommandSuccess(raw []byte) error {
+	return successWithNestedErrcode(raw, 0, 200)
+}
+
+func successWithNestedErrcode(raw []byte, allowed ...int) error {
 	var x struct {
 		Code    any             `json:"code"`
 		ErrCode int             `json:"errcode"`
@@ -158,7 +170,7 @@ func success(raw []byte) error {
 			BizCode int    `json:"bizCode"`
 		}
 		_ = json.Unmarshal(x.Data, &d)
-		if d.ErrCode != 0 {
+		if !containsInt(allowed, d.ErrCode) {
 			return sdkerrors.NewBusiness(strconv.Itoa(d.ErrCode), d.ErrMsg, raw)
 		}
 		if d.Code != 0 && d.Code != 200 {
@@ -169,6 +181,15 @@ func success(raw []byte) error {
 		}
 	}
 	return nil
+}
+
+func containsInt(values []int, target int) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 func (s *GroupService) Create(ctx context.Context, r CreateGroupRequest) (CreateGroupResult, error) {
 	if ctx == nil || strings.TrimSpace(r.GroupName) == "" || strings.TrimSpace(r.GroupOwner) == "" || r.FriendlyLevel < 1 || r.FriendlyLevel > 3 || r.SearchAbility < 0 || r.SearchAbility > 1 {
@@ -361,13 +382,16 @@ type FollowUser struct {
 func (s *RobotService) call(ctx context.Context, route string, body any) (RawResult, error) {
 	return (&GroupService{transport: s.transport, tokens: s.tokens}).call(ctx, route, body)
 }
+func (s *RobotService) callShortcutCommands(ctx context.Context, route string, body any) (RawResult, error) {
+	return (&GroupService{transport: s.transport, tokens: s.tokens}).callWithResponseValidator(ctx, route, body, shortcutCommandSuccess)
+}
 func (s *RobotService) GetInfo(ctx context.Context) (RawResult, error) {
 	return s.call(ctx, "/imRobot/detail", map[string]any{})
 }
 func validCommands(c []ShortcutCommandGroup) error {
 	for _, g := range c {
-		if g.Type < 1 || g.Type > 4 || len(g.Commands) == 0 {
-			return sdkerrors.NewConfig("commands", "groups must have supported type and commands")
+		if g.Type < 1 || g.Type > 4 {
+			return sdkerrors.NewConfig("commands", "groups must have a supported type")
 		}
 		for _, v := range g.Commands {
 			if strings.TrimSpace(v.Name) == "" || strings.TrimSpace(v.Description) == "" || len([]rune(v.Name)) > 100 || len([]rune(v.Description)) > 100 {
@@ -378,19 +402,19 @@ func validCommands(c []ShortcutCommandGroup) error {
 	return nil
 }
 func (s *RobotService) GetShortcutCommands(ctx context.Context) (RawResult, error) {
-	return s.call(ctx, "/robot/commands/get", map[string]any{})
+	return s.callShortcutCommands(ctx, "/robot/commands/get", map[string]any{})
 }
 func (s *RobotService) SetShortcutCommands(ctx context.Context, c []ShortcutCommandGroup) (RawResult, error) {
 	if e := validCommands(c); e != nil {
 		return RawResult{}, e
 	}
-	return s.call(ctx, "/robot/commands/set", map[string]any{"all_commands": c})
+	return s.callShortcutCommands(ctx, "/robot/commands/set", map[string]any{"all_commands": c})
 }
 func (s *RobotService) AppendShortcutCommands(ctx context.Context, c []ShortcutCommandGroup) (RawResult, error) {
 	if e := validCommands(c); e != nil {
 		return RawResult{}, e
 	}
-	return s.call(ctx, "/robot/commands/append", map[string]any{"all_commands": c})
+	return s.callShortcutCommands(ctx, "/robot/commands/append", map[string]any{"all_commands": c})
 }
 func (s *RobotService) GetUserFollowStatus(ctx context.Context, ids []string) ([]FollowUser, error) {
 	if ctx == nil || len(ids) == 0 || len(ids) > 100 {

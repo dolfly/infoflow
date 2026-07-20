@@ -28,7 +28,7 @@ import (
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/userauthorization"
 )
 
-const minimumInterval = 500 * time.Millisecond
+const minimumInterval = 800 * time.Millisecond
 
 // defaultMenuMainKey is the owner-provided, real menu configuration used by
 // disposable group smoke when an explicit environment override is absent.
@@ -228,7 +228,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		if callErr != nil {
 			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_list_group_messages", callErr)
 		} else {
-			r.Status, r.Evidence = "passed", map[string]any{"method": "sdk_public_list_group_messages", "item_count": len(out.Items), "has_more": out.HasMore, "page_token_present": out.PageToken != ""}
+			r.Status, r.Evidence = "passed", map[string]any{"method": "sdk_public_list_group_messages", "item_count": len(out.Items), "has_more": out.HasMore, "page_token_present": out.PageToken != "", "sensitive_values_redacted": true}
 		}
 	case "robot.detail.get":
 		_, callErr := client.Bot.Robot.GetInfo(ctx)
@@ -301,43 +301,22 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		// this owner-authorized create-only diagnostic. Do not continue.
 		r.Status, r.CleanupStatus, r.Evidence = "blocked", "manual_owner_cleanup_required", evidence("sdk_public_group_create", "unexpected_success_manual_cleanup_required")
 	case "robot.shortcut_commands.get":
-		_, callErr := client.Bot.Robot.GetShortcutCommands(ctx)
+		snapshot, callErr := client.Bot.Robot.GetShortcutCommands(ctx)
 		if callErr != nil {
 			r.Status, r.Evidence = "failed", evidence("sdk_public_shortcut_commands_get", classify(callErr))
+		} else if commands, snapshotErr := shortcutCommandSnapshot(snapshot.RawJSON()); snapshotErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_shortcut_commands_get", snapshotErr)
 		} else {
-			r.Status, r.Evidence = "passed", evidence("sdk_public_shortcut_commands_get", "redacted_success")
+			r.Status, r.Evidence = "passed", shortcutSnapshotEvidence("sdk_public_shortcut_commands_get", commands, "redacted_success")
 		}
-	case "im.streaming_card.create.user", "im.streaming_card.update.user":
-		if env.userID == "" {
+	case "robot.shortcut_commands.set.noop", "robot.shortcut_commands.append.restore":
+		r = runShortcutCommandsCase(ctx, client, env, c, now, sleep)
+	case "im.streaming_card.create.user", "im.streaming_card.update.user", "im.streaming_card.create.group", "im.streaming_card.update.group":
+		if (strings.HasSuffix(c.CaseID, ".user") && env.userID == "") || (strings.HasSuffix(c.CaseID, ".group") && env.groupID <= 0) {
 			r.Evidence = evidence("sdk_public_streaming_card", "missing_input")
 			break
 		}
-		create, callErr := client.Bot.IM.Message.CreateStreamingCard(ctx, streamingCreatePayload(env, false, now()))
-		if callErr != nil {
-			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_create", callErr)
-			break
-		}
-		modifyToken, tokenErr := streamingModifyToken(create)
-		if tokenErr != nil {
-			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_create", nil)
-			break
-		}
-		if c.CaseID == "im.streaming_card.update.user" {
-			sleep(env.interval)
-			update := streamingUserUpdatePayload(env, modifyToken)
-			response, callErr := client.Bot.IM.Message.UpdateUserStreamingCard(ctx, update)
-			if callErr != nil {
-				r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_update", callErr)
-				break
-			}
-			if !streamingResponseOK(response) {
-				r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_update", nil)
-				break
-			}
-			r.Status, r.Evidence = "passed", evidence("sdk_public_streaming_card_create_update", "modify_token_memory_only")
-		} else {
-			r.Status, r.Evidence = "passed", evidence("sdk_public_streaming_card_create", "modify_token_redacted")
-		}
+		r = runStreamingCardCase(ctx, client, env, c, now, sleep)
 	case "im.communication.group.shared_workflow":
 		if !hasDisposableGroupInputs(env) {
 			r.Evidence = evidence("sdk_public_group_communication_workflow", "missing_input")
@@ -361,7 +340,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		} else {
 			r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence("sdk_public_send_to_user_revoke", "cleanup_completed")
 		}
-	case "im.message.send.group", "im.message.interaction.group", "im.streaming_card.create.group", "im.streaming_card.update.group":
+	case "im.message.send.group", "im.message.interaction.group":
 		// These manifest cases are coalesced into one group lease. Running any
 		// one in isolation would violate the no-per-case-group creation policy.
 		r.Status, r.CleanupStatus, r.Evidence = "not_applicable", "not_required", evidence("sdk_public_group_communication_workflow", "covered_by_shared_group_workflow")
@@ -386,6 +365,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 			sessionErr = session.Connect(ctx)
 		}
 		if sessionErr == nil {
+			sleep(env.interval)
 			sessionErr = session.Disconnect(ctx)
 		}
 		if sessionErr != nil {
@@ -408,6 +388,8 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	if r.Status == "passed" {
 		sleep(env.interval)
 	}
+	r.Evidence["request_interval_seconds"] = env.interval.Seconds()
+	r.Evidence["request_interval_enforced"] = true
 	return write(output, r)
 }
 
@@ -1135,11 +1117,11 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	env.agentID = agentID(getenv)
 	seconds := strings.TrimSpace(getenv("INFOFLOW_SMOKE_REQUEST_INTERVAL_SECONDS"))
 	if seconds == "" {
-		seconds = "0.5"
+		seconds = "0.8"
 	}
 	v, err := strconv.ParseFloat(seconds, 64)
-	if err != nil || v < 0.5 {
-		return environment{}, errors.New("interval must be at least 0.5 seconds")
+	if err != nil || time.Duration(v*float64(time.Second)) < minimumInterval {
+		return environment{}, errors.New("interval must be at least 0.8 seconds")
 	}
 	env.interval = time.Duration(v * float64(time.Second))
 	env.resumeAfter = strings.TrimSpace(getenv("INFOFLOW_SMOKE_GROUP_RESUME_AFTER"))
@@ -3074,6 +3056,95 @@ func safeMessage(kind string, now time.Time) string {
 	return "InfoFlow Go SDK safe-online " + kind + " smoke " + strconv.FormatInt(now.UnixMilli(), 10)
 }
 
+func shortcutCommandName(now time.Time) string {
+	return "codex-smoke-" + strconv.FormatInt(now.UnixMilli(), 10)
+}
+
+func shortcutCommandSnapshot(raw json.RawMessage) ([]infoflow.ShortcutCommandGroup, error) {
+	current := raw
+	for depth := 0; depth < 3; depth++ {
+		var node map[string]json.RawMessage
+		if err := json.Unmarshal(current, &node); err != nil {
+			return nil, errors.New("shortcut snapshot response is malformed")
+		}
+		if encoded, ok := node["all_commands"]; ok {
+			var commands []infoflow.ShortcutCommandGroup
+			if err := json.Unmarshal(encoded, &commands); err != nil || commands == nil {
+				return nil, errors.New("shortcut snapshot commands are malformed")
+			}
+			return commands, nil
+		}
+		next, ok := node["data"]
+		if !ok {
+			break
+		}
+		current = next
+	}
+	return nil, errors.New("shortcut snapshot commands are absent")
+}
+
+func shortcutSnapshotEvidence(method string, commands []infoflow.ShortcutCommandGroup, classification string) map[string]any {
+	commandCount := 0
+	for _, group := range commands {
+		commandCount += len(group.Commands)
+	}
+	return map[string]any{
+		"method":                     method,
+		"classification":             classification,
+		"snapshot_group_count":       len(commands),
+		"snapshot_command_count":     commandCount,
+		"snapshot_content_persisted": false,
+		"sensitive_values_redacted":  true,
+	}
+}
+
+func runShortcutCommandsCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", cleanupFor(c.CaseID), "missing_input")
+	snapshotResult, err := client.Bot.Robot.GetShortcutCommands(ctx)
+	if err != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "not_needed_no_mutation", failureEvidence("sdk_public_shortcut_commands_snapshot", err)
+		return r
+	}
+	snapshot, err := shortcutCommandSnapshot(snapshotResult.RawJSON())
+	if err != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "not_needed_no_mutation", failureEvidence("sdk_public_shortcut_commands_snapshot", err)
+		return r
+	}
+	evidence := shortcutSnapshotEvidence("sdk_public_shortcut_commands_workflow", snapshot, "snapshot_memory_only")
+	sleep(env.interval)
+	if c.CaseID == "robot.shortcut_commands.set.noop" {
+		_, err = client.Bot.Robot.SetShortcutCommands(ctx, snapshot)
+		if err != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", failureEvidence("sdk_public_shortcut_commands_set_noop", err)
+			r.Evidence["snapshot_content_persisted"] = false
+			return r
+		}
+		evidence["classification"] = "noop_snapshot_reapplied"
+		evidence["restore_status"] = "not_needed_no_change"
+		r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence
+		return r
+	}
+
+	temporary := []infoflow.ShortcutCommandGroup{{Type: 4, Commands: []infoflow.ShortcutCommand{{Name: shortcutCommandName(now()), Description: "InfoFlow SDK temporary smoke command"}}}}
+	_, appendErr := client.Bot.Robot.AppendShortcutCommands(ctx, temporary)
+	sleep(env.interval)
+	_, restoreErr := client.Bot.Robot.SetShortcutCommands(ctx, snapshot)
+	if restoreErr != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_shortcut_commands_restore", restoreErr)
+		r.Evidence["snapshot_content_persisted"] = false
+		return r
+	}
+	if appendErr != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", failureEvidence("sdk_public_shortcut_commands_append", appendErr)
+		r.Evidence["restore_status"] = "completed"
+		return r
+	}
+	evidence["classification"] = "temporary_append_restored"
+	evidence["restore_status"] = "completed"
+	r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence
+	return r
+}
+
 func streamingContents() map[string]any {
 	text := func(value string) map[string]string { return map[string]string{"type": "text", "content": value} }
 	return map[string]any{
@@ -3096,6 +3167,53 @@ func streamingCreatePayload(env environment, group bool, now time.Time) json.Raw
 		"type": 1, "content_id": strconv.FormatInt(clientID, 10), "receiver_id": receiverID, "receiver_type": receiverType, "scene": "IM-server", "user_msg": false,
 	})
 	return payload
+}
+
+func runStreamingCardCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	group := strings.HasSuffix(c.CaseID, ".group")
+	update := strings.Contains(c.CaseID, ".update.")
+	created, err := client.Bot.IM.Message.CreateStreamingCard(ctx, streamingCreatePayload(env, group, now()))
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_create", err)
+		return r
+	}
+	modifyToken, err := streamingModifyToken(created)
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_streaming_card_create", err)
+		return r
+	}
+	targetType := "user"
+	if group {
+		targetType = "group"
+	}
+	if !update {
+		r.Status, r.Evidence = "passed", evidence("sdk_public_streaming_card_create", "modify_token_redacted")
+		r.Evidence["target_type"] = targetType
+		return r
+	}
+	sleep(env.interval)
+	payload := streamingUserUpdatePayload(env, modifyToken)
+	method := "sdk_public_streaming_card_update_user"
+	call := client.Bot.IM.Message.UpdateUserStreamingCard
+	if group {
+		payload = streamingGroupUpdatePayload(env, modifyToken)
+		method = "sdk_public_streaming_card_update_group"
+		call = client.Bot.IM.Message.UpdateGroupStreamingCard
+	}
+	response, err := call(ctx, payload)
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence(method, err)
+		return r
+	}
+	if !streamingResponseOK(response) {
+		r.Status, r.Evidence = "failed", failureEvidence(method, errors.New("streaming update response is not successful"))
+		return r
+	}
+	r.Status, r.Evidence = "passed", evidence("sdk_public_streaming_card_create_update", "modify_token_memory_only")
+	r.Evidence["target_type"] = targetType
+	r.Evidence["created_in_process"] = true
+	return r
 }
 
 func streamingModifyToken(raw json.RawMessage) (string, error) {
@@ -3325,9 +3443,6 @@ func evidence(method, classification string) map[string]any {
 // surface but does not reveal targets, request payloads, or raw responses.
 func failureEvidence(method string, err error) map[string]any {
 	diagnostics := platformDiagnosticEvidence(err)
-	if diagnostics["request_id"] != "absent" {
-		diagnostics["request_id"] = "redacted_present"
-	}
 	return map[string]any{
 		"method":                    method,
 		"diagnostics":               diagnostics,
@@ -3344,10 +3459,10 @@ func createDiagnosticEvidence(err error) map[string]any {
 	// other smoke case.  Its only permitted values are the four fields the
 	// owner authorized.  Missing values are explicit rather than guessed.
 	result := map[string]any{
-		"http_status":      "absent",
-		"platform_errcode": "absent",
-		"platform_errmsg":  "absent",
-		"request_id":       "absent",
+		"http_status":        "absent",
+		"platform_errcode":   "absent",
+		"platform_errmsg":    "absent",
+		"request_id_present": false,
 	}
 	var authErr *sdkerrors.AuthError
 	if errors.As(err, &authErr) {
@@ -3390,18 +3505,18 @@ func platformDiagnosticEvidence(err error) map[string]any {
 		httpStatus = strconv.Itoa(status)
 	}
 	result := map[string]any{
-		"http_status":      httpStatus,
-		"platform_code":    legacy["platform_errcode"],
-		"platform_message": legacy["platform_errmsg"],
-		"request_id":       legacy["request_id"],
+		"http_status":        httpStatus,
+		"platform_code":      legacy["platform_errcode"],
+		"platform_message":   legacy["platform_errmsg"],
+		"request_id_present": legacy["request_id_present"],
 	}
 	var business *sdkerrors.BusinessError
-	if errors.As(err, &business) && safeRequestID(business.RequestID) {
-		result["request_id"] = business.RequestID
+	if errors.As(err, &business) && strings.TrimSpace(business.RequestID) != "" {
+		result["request_id_present"] = true
 	}
 	var malformed *sdkerrors.MalformedResponseError
-	if errors.As(err, &malformed) && safeRequestID(malformed.RequestID) {
-		result["request_id"] = malformed.RequestID
+	if errors.As(err, &malformed) && strings.TrimSpace(malformed.RequestID) != "" {
+		result["request_id_present"] = true
 	}
 	return result
 }
@@ -3413,8 +3528,8 @@ func mergeRequestCorrelation(result map[string]any, raw []byte) {
 	}
 	for _, key := range []string{"requestId", "request_id", "logid", "logId"} {
 		var value string
-		if json.Unmarshal(envelope[key], &value) == nil && safeRequestID(value) {
-			result["request_id"] = value
+		if json.Unmarshal(envelope[key], &value) == nil && strings.TrimSpace(value) != "" {
+			result["request_id_present"] = true
 			return
 		}
 	}
@@ -3449,19 +3564,6 @@ func mergePlatformEnvelope(result map[string]any, raw []byte) {
 		}
 	}
 	mergeRequestCorrelation(result, raw)
-}
-
-func safeRequestID(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 128 {
-		return false
-	}
-	for _, r := range value {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
-			return false
-		}
-	}
-	return true
 }
 
 var (
