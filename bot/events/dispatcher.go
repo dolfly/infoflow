@@ -14,7 +14,7 @@ import (
 	"time"
 	"unsafe"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 )
 
 // ChatType identifies the normalized chat namespace.

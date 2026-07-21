@@ -11,8 +11,8 @@ import (
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	realtime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 func readEnv(path string) (map[string]string, error) {

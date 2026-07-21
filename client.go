@@ -1,43 +1,27 @@
 package infoflow
 
 import (
-	"net/http"
 	"time"
 
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
+	internalruntime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/runtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/userauthorization"
 )
 
 // Client is the InfoFlow SDK facade. IM contains messaging capabilities.
 type Client struct {
-	Bot               BotScope
-	User              UserScope
-	UserAuthorization UserAuthService
+	Bot               bot.Scope
+	User              user.Scope
+	UserAuthorization userauthorization.Service
 	config            runtimeConfig
-}
-
-// BotScope groups capabilities invoked with the Bot/App identity.
-type BotScope struct {
-	IM        IMService
-	Robot     RobotService
-	Events    *events.Dispatcher
-	Webhook   WebhookService
-	WebSocket WebSocketService
-}
-
-// UserScope groups capabilities invoked with a User/Robot2C/UGate identity.
-type UserScope struct {
-	IM       UserIMService
-	Calendar UserCalendarService
-	Meeting  UserMeetingService
-}
-
-// IMService groups instant-messaging domains.
-type IMService struct {
-	Message MessageService
-	Group   GroupService
 }
 
 type clientOptions struct {
@@ -72,54 +56,29 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 		normalized.tokenRefreshSkew,
 		now,
 	)
-	message := MessageService{
-		transport:  transportClient,
-		tokens:     tokens,
-		messageIDs: &clientMessageIDGenerator{now: now},
-	}
-	group := GroupService{transport: transportClient, tokens: tokens}
-	robot := RobotService{transport: transportClient, tokens: tokens, logIDs: &clientMessageIDGenerator{now: now}}
+	message := im.NewMessageService(transportClient, tokens, internalruntime.NewMessageIDGenerator(now))
+	group := im.NewGroupService(transportClient, tokens)
+	robotService := robot.NewService(transportClient, tokens)
 	dispatcher := events.NewDispatcher(events.Options{
 		Observer: normalized.realtime.resolvedObserver(),
 		OnError:  normalized.realtime.OnError,
 		Now:      now,
 	})
-	logIDs := &clientMessageIDGenerator{now: now}
-	personalLogIDs := &clientMessageIDGenerator{now: now}
-	robot2cProfile := newUserProfile(personalBase(normalized.personal.Robot2CBaseURL, DefaultRobot2CBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
-	calendarProfile := newUserProfile(personalBase(normalized.personal.CalendarBaseURL, DefaultUserCalendarBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
-	meetingProfile := newUserProfile(personalBase(normalized.personal.MeetingBaseURL, DefaultUserMeetingBaseURL), normalized, tokens, normalized.personal, personalLogIDs)
-	webhookService := WebhookService{
-		dispatcher: dispatcher,
-		transport:  transportClient,
-		tokens:     tokens,
-		logIDs:     logIDs,
-		realtime:   normalized.realtime,
-	}
-	websocketService := WebSocketService{
-		dispatcher: dispatcher,
-		transport:  transportClient,
-		tokens:     tokens,
-		logIDs:     logIDs,
-		realtime:   normalized.realtime,
-		appKey:     normalized.appKey,
-		appSecret:  normalized.appSecret,
-		httpClient: normalized.httpClient,
-		dialerFactory: func(httpClient *http.Client) infows.Dialer {
-			return infows.NewCoderDialer(httpClient)
-		},
-	}
+	logIDs := internalruntime.NewMessageIDGenerator(now)
+	observer := normalized.realtime.resolvedObserver()
+	webhookService := webhook.NewService(dispatcher, transportClient, tokens, logIDs, observer, normalized.realtime.OnError)
+	websocketService := websocket.NewService(dispatcher, transportClient, tokens, logIDs, observer, normalized.realtime.OnError, normalized.appKey, normalized.appSecret, normalized.httpClient)
+	userScope, authorization := user.NewRuntime(normalized.user, user.RuntimeOptions{
+		ConnectTimeout: normalized.connectTimeout, RequestTimeout: normalized.requestTimeout,
+		HTTPClient: normalized.httpClient, Tokens: tokens,
+	})
 	return &Client{
-		Bot: BotScope{
-			IM: IMService{Message: message, Group: group}, Robot: robot,
+		Bot: bot.Scope{
+			IM: im.Service{Message: message, Group: group}, Robot: robotService,
 			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
-		User: UserScope{
-			IM:       UserIMService{Message: UserMessageService{profile: robot2cProfile}},
-			Calendar: UserCalendarService{profile: calendarProfile, hubProfile: meetingProfile},
-			Meeting:  UserMeetingService{profile: meetingProfile},
-		},
-		UserAuthorization: UserAuthService{profile: robot2cProfile},
+		User:              userScope,
+		UserAuthorization: authorization,
 		config:            normalized,
 	}, nil
 }

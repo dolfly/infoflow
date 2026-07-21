@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 )
 
 func registerRoutes(t *testing.T, dispatcher *events.Dispatcher, routes []string, called *[]string) {

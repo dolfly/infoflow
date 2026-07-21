@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 func encodeKey(key []byte) string {

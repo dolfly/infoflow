@@ -8,6 +8,7 @@ import (
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
 )
 
 const DefaultBaseURL = "https://api.im.baidu.com/api/v1"
@@ -33,7 +34,7 @@ type Config struct {
 	TokenRefreshSkew time.Duration
 	HTTPClient       *http.Client
 	Realtime         RealtimeConfig
-	User             UserConfig
+	User             user.Config
 }
 
 // RealtimeConfig configures only the additive T4 runtime. Existing L1 calls
@@ -81,7 +82,7 @@ type runtimeConfig struct {
 	tokenRefreshSkew time.Duration
 	httpClient       *http.Client
 	realtime         RealtimeConfig
-	personal         UserConfig
+	user             user.Config
 }
 
 func normalizeConfig(cfg Config) (runtimeConfig, error) {
@@ -135,6 +136,6 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 		tokenRefreshSkew: refreshSkew,
 		httpClient:       cfg.HTTPClient,
 		realtime:         cfg.Realtime,
-		personal:         cfg.User,
+		user:             cfg.User,
 	}, nil
 }

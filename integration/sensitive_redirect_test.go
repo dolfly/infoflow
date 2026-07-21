@@ -1,4 +1,4 @@
-package infoflow
+package integration_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 )
 
@@ -43,12 +44,12 @@ func TestSensitiveCallbackRegistrationsRejectEveryRedirectStatus(t *testing.T) {
 					callerRedirectPolicyCalls.Add(1)
 					return nil
 				}
-				client, err := NewClient(Config{
+				client, err := infoflow.NewClient(infoflow.Config{
 					AppKey: fixtureAppKey, AppSecret: fixtureSecret,
 					BaseURL: source.URL + "/api/v1", HTTPClient: callerClient,
 				})
 				if err != nil {
-					t.Fatalf("NewClient() error = %v", err)
+					t.Fatalf("infoflow.NewClient() error = %v", err)
 				}
 				if mode == "websocket" {
 					err = client.Bot.WebSocket.Register(context.Background(), "abcdef0123456789abcdef0123456789")
@@ -58,7 +59,7 @@ func TestSensitiveCallbackRegistrationsRejectEveryRedirectStatus(t *testing.T) {
 						Token:       "sensitive-callback-token", EncodingAESKey: "sensitive-callback-aes-key",
 					})
 				}
-				var targetError *HTTPError
+				var targetError *infoflow.HTTPError
 				if !errors.As(err, &targetError) || targetError.StatusCode != status {
 					t.Fatalf("registration error = %T %#v, want HTTP %d", err, err, status)
 				}

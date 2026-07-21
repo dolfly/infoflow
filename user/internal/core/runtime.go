@@ -1,4 +1,4 @@
-package infoflow
+package core
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/userauthorization"
@@ -35,23 +34,26 @@ type UserConfig struct {
 }
 
 type UserIMService struct{ Message UserMessageService }
-type personalProfile struct {
+type userProfile struct {
 	client         *transport.Client
-	tokens         *auth.TokenManager
+	tokens         TokenProvider
 	robot2c, ugate string
-	logIDs         *clientMessageIDGenerator
 }
-type UserAuthService struct{ profile personalProfile }
-type UserMessageService struct{ profile personalProfile }
+type UserAuthService struct{ profile userProfile }
+type UserMessageService struct{ profile userProfile }
 type UserCalendarService struct {
-	profile    personalProfile
-	hubProfile personalProfile
+	profile    userProfile
+	hubProfile userProfile
 }
-type UserMeetingService struct{ profile personalProfile }
+type UserMeetingService struct{ profile userProfile }
 
 type UserRawResult struct {
 	Data json.RawMessage
 	raw  json.RawMessage
+}
+
+func NewRawResult(data, raw json.RawMessage) UserRawResult {
+	return UserRawResult{Data: append(json.RawMessage(nil), data...), raw: append(json.RawMessage(nil), raw...)}
 }
 
 func (r UserRawResult) RawJSON() json.RawMessage { return append(json.RawMessage(nil), r.raw...) }
@@ -112,16 +114,50 @@ type CallMeetingRequest struct {
 	StartAIGC   bool     `json:"startAigc"`
 }
 
-func personalBase(value, fallback string) string {
+func userBase(value, fallback string) string {
 	if strings.TrimSpace(value) == "" {
 		return fallback
 	}
 	return strings.TrimRight(strings.TrimSpace(value), "/")
 }
-func newUserProfile(base string, normalized runtimeConfig, tokens *auth.TokenManager, cfg UserConfig, logIDs *clientMessageIDGenerator) personalProfile {
-	return personalProfile{client: transport.New(base, normalized.connectTimeout, normalized.requestTimeout, normalized.httpClient), tokens: tokens, robot2c: strings.TrimSpace(cfg.Robot2CToken), ugate: strings.TrimSpace(cfg.UGateToken), logIDs: logIDs}
+
+type RuntimeOptions struct {
+	ConnectTimeout time.Duration
+	RequestTimeout time.Duration
+	HTTPClient     *http.Client
 }
-func (p personalProfile) headers(robot2c bool) (http.Header, error) {
+
+type TokenProvider interface {
+	Token(context.Context) (string, error)
+}
+
+type Runtime struct {
+	IM            UserIMService
+	Calendar      UserCalendarService
+	Meeting       UserMeetingService
+	Authorization UserAuthService
+}
+
+func NewRuntime(cfg UserConfig, options RuntimeOptions, tokens TokenProvider) Runtime {
+	profile := func(base string) userProfile {
+		return userProfile{
+			client:  transport.New(base, options.ConnectTimeout, options.RequestTimeout, options.HTTPClient),
+			tokens:  tokens,
+			robot2c: strings.TrimSpace(cfg.Robot2CToken),
+			ugate:   strings.TrimSpace(cfg.UGateToken),
+		}
+	}
+	robot2c := profile(userBase(cfg.Robot2CBaseURL, DefaultRobot2CBaseURL))
+	calendar := profile(userBase(cfg.CalendarBaseURL, DefaultUserCalendarBaseURL))
+	meeting := profile(userBase(cfg.MeetingBaseURL, DefaultUserMeetingBaseURL))
+	return Runtime{
+		IM:            UserIMService{Message: UserMessageService{profile: robot2c}},
+		Calendar:      UserCalendarService{profile: calendar, hubProfile: meeting},
+		Meeting:       UserMeetingService{profile: meeting},
+		Authorization: UserAuthService{profile: robot2c},
+	}
+}
+func (p userProfile) headers(robot2c bool) (http.Header, error) {
 	h := make(http.Header)
 	if robot2c {
 		if p.robot2c != "" {
@@ -133,7 +169,7 @@ func (p personalProfile) headers(robot2c bool) (http.Header, error) {
 			return nil, err
 		}
 		if token == "" {
-			return nil, sdkerrors.NewConfig("personal identity", "Robot2C or UGate token is required")
+			return nil, sdkerrors.NewConfig("user identity", "Robot2C or UGate token is required")
 		}
 		h.Set("Ugate-Token", token)
 		return h, nil
@@ -149,7 +185,7 @@ func (p personalProfile) headers(robot2c bool) (http.Header, error) {
 	return h, nil
 }
 
-func (p personalProfile) resolvedUGateToken() (string, error) {
+func (p userProfile) resolvedUGateToken() (string, error) {
 	if strings.TrimSpace(p.ugate) != "" {
 		return normalizeUGateToken(p.ugate)
 	}
@@ -192,7 +228,7 @@ func discoverUGateToken() string {
 	}
 	return strings.TrimSpace(v.Token)
 }
-func (p personalProfile) get(ctx context.Context, route string, query url.Values, robot bool) (UserRawResult, error) {
+func (p userProfile) get(ctx context.Context, route string, query url.Values, robot bool) (UserRawResult, error) {
 	h, err := p.headers(robot)
 	if err != nil {
 		return UserRawResult{}, err
@@ -210,7 +246,7 @@ func (p personalProfile) get(ctx context.Context, route string, query url.Values
 	}
 	return decodeUserRoute(raw, route)
 }
-func (p personalProfile) post(ctx context.Context, route string, body any, robot bool) (UserRawResult, error) {
+func (p userProfile) post(ctx context.Context, route string, body any, robot bool) (UserRawResult, error) {
 	h, err := p.headers(robot)
 	if err != nil {
 		return UserRawResult{}, err
@@ -241,7 +277,7 @@ func decodeUserRoute(raw []byte, route string) (UserRawResult, error) {
 }
 
 // routeBusinessError follows only the envelope paths declared for the
-// asynchronous personal-message routes. The outer `code=ok` acknowledgement
+// asynchronous user-message routes. The outer `code=ok` acknowledgement
 // is not sufficient when the route's nested business code rejects the input.
 func routeBusinessError(raw []byte, route string) error {
 	paths, ok := map[string][][]string{
@@ -256,20 +292,20 @@ func routeBusinessError(raw []byte, route string) error {
 		return nil
 	}
 	for _, path := range paths {
-		object, ok := personalEnvelopeObjectAt(root, path[:len(path)-1])
+		object, ok := userEnvelopeObjectAt(root, path[:len(path)-1])
 		if !ok {
 			continue
 		}
-		code, ok := personalBusinessCode(object[path[len(path)-1]])
-		if !ok || personalBusinessCodeSuccess(code) {
+		code, ok := userBusinessCode(object[path[len(path)-1]])
+		if !ok || userBusinessCodeSuccess(code) {
 			continue
 		}
-		return sdkerrors.NewBusiness(code, personalBusinessMessage(object), raw, personalRequestID(root))
+		return sdkerrors.NewBusiness(code, userBusinessMessage(object), raw, userRequestID(root))
 	}
 	return nil
 }
 
-func personalEnvelopeObjectAt(root map[string]json.RawMessage, path []string) (map[string]json.RawMessage, bool) {
+func userEnvelopeObjectAt(root map[string]json.RawMessage, path []string) (map[string]json.RawMessage, bool) {
 	current := root
 	for _, key := range path {
 		var nested map[string]json.RawMessage
@@ -281,7 +317,7 @@ func personalEnvelopeObjectAt(root map[string]json.RawMessage, path []string) (m
 	return current, true
 }
 
-func personalBusinessCode(raw json.RawMessage) (string, bool) {
+func userBusinessCode(raw json.RawMessage) (string, bool) {
 	if len(raw) == 0 {
 		return "", false
 	}
@@ -296,7 +332,7 @@ func personalBusinessCode(raw json.RawMessage) (string, bool) {
 	return "", false
 }
 
-func personalBusinessCodeSuccess(code string) bool {
+func userBusinessCodeSuccess(code string) bool {
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "0", "200", "ok":
 		return true
@@ -305,7 +341,7 @@ func personalBusinessCodeSuccess(code string) bool {
 	}
 }
 
-func personalBusinessMessage(object map[string]json.RawMessage) string {
+func userBusinessMessage(object map[string]json.RawMessage) string {
 	for _, key := range []string{"errmsg", "message", "msg", "returnMessage"} {
 		var value string
 		if json.Unmarshal(object[key], &value) == nil && strings.TrimSpace(value) != "" {
@@ -315,11 +351,11 @@ func personalBusinessMessage(object map[string]json.RawMessage) string {
 	return ""
 }
 
-func personalRequestID(root map[string]json.RawMessage) string {
+func userRequestID(root map[string]json.RawMessage) string {
 	objects := []map[string]json.RawMessage{root}
-	if data, ok := personalEnvelopeObjectAt(root, []string{"data"}); ok {
+	if data, ok := userEnvelopeObjectAt(root, []string{"data"}); ok {
 		objects = append(objects, data)
-		if nested, ok := personalEnvelopeObjectAt(root, []string{"data", "data"}); ok {
+		if nested, ok := userEnvelopeObjectAt(root, []string{"data", "data"}); ok {
 			objects = append(objects, nested)
 		}
 	}
@@ -337,7 +373,7 @@ func personalRequestID(root map[string]json.RawMessage) string {
 func decodeUser(raw []byte) (UserRawResult, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &root); err != nil {
-		return UserRawResult{}, sdkerrors.NewMalformed("personal response is invalid", raw, err)
+		return UserRawResult{}, sdkerrors.NewMalformed("user response is invalid", raw, err)
 	}
 	for _, key := range []string{"errcode", "code"} {
 		if code, ok := root[key]; ok {
@@ -698,7 +734,7 @@ func (s UserCalendarService) QuerySchedule(ctx context.Context, r FreeBusyReques
 	return s.GetFreeBusy(ctx, r)
 }
 func meetingBody(r MeetingListRequest) map[string]any {
-	// The personal meeting service contract uses a numeric UTC offset (8 for
+	// The user meeting service contract uses a numeric UTC offset (8 for
 	// Asia/Shanghai). Preserve the public string field for compatibility while
 	// emitting a number when callers provide the documented numeric form.
 	var timeZone any = r.TimeZone

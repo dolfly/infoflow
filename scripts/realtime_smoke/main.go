@@ -25,9 +25,9 @@ import (
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	realtime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
 )
 
 const (

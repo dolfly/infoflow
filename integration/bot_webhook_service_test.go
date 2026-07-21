@@ -1,4 +1,4 @@
-package infoflow
+package integration_test
 
 import (
 	"context"
@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	realtime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	botwebhook "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 )
 
 type callbackCaptureObserver struct {
@@ -55,7 +56,7 @@ func TestWebhookClientSurfaceSharesDispatcherAndRegistersRequiredHeaders(t *test
 	defer server.Close()
 
 	client := newFixtureClient(t, server, time.Now)
-	receiver, err := client.Bot.Webhook.NewReceiver(webhook.Options{
+	receiver, err := client.Bot.Webhook.NewReceiver(botwebhook.Options{
 		CheckToken:     "callback-token",
 		EncodingAESKey: "encoding-key",
 	})
@@ -66,7 +67,7 @@ func TestWebhookClientSurfaceSharesDispatcherAndRegistersRequiredHeaders(t *test
 		t.Fatal("Webhook receiver did not inherit client.Bot.Events")
 	}
 
-	result, err := client.Bot.Webhook.Register(context.Background(), webhook.Registration{
+	result, err := client.Bot.Webhook.Register(context.Background(), botwebhook.Registration{
 		CallbackURL:    "https://callback.example.test/infoflow",
 		Token:          "callback-token",
 		EncodingAESKey: "encoding-key",
@@ -80,7 +81,7 @@ func TestWebhookClientSurfaceSharesDispatcherAndRegistersRequiredHeaders(t *test
 	raw := result.RawJSON()
 	raw[0] = 'x'
 	if result.RawJSON()[0] != '{' {
-		t.Fatal("RegistrationResult.RawJSON() shares caller mutation")
+		t.Fatal("botwebhook.RegistrationResult.RawJSON() shares caller mutation")
 	}
 	if callbackRequests != 1 {
 		t.Fatalf("callback requests = %d, want 1", callbackRequests)
@@ -90,29 +91,29 @@ func TestWebhookClientSurfaceSharesDispatcherAndRegistersRequiredHeaders(t *test
 func TestWebhookRegisterRejectsNonHTTPSBeforeTokenIO(t *testing.T) {
 	tests := []struct {
 		name         string
-		registration webhook.Registration
+		registration botwebhook.Registration
 	}{
-		{"non HTTPS callback", webhook.Registration{CallbackURL: "http://callback.example.test/infoflow", Token: "token", EncodingAESKey: "key"}},
-		{"missing callback", webhook.Registration{Token: "token", EncodingAESKey: "key"}},
-		{"missing token", webhook.Registration{CallbackURL: "https://callback.example.test/infoflow", EncodingAESKey: "key"}},
-		{"missing encoding key", webhook.Registration{CallbackURL: "https://callback.example.test/infoflow", Token: "token"}},
+		{"non HTTPS callback", botwebhook.Registration{CallbackURL: "http://callback.example.test/infoflow", Token: "token", EncodingAESKey: "key"}},
+		{"missing callback", botwebhook.Registration{Token: "token", EncodingAESKey: "key"}},
+		{"missing token", botwebhook.Registration{CallbackURL: "https://callback.example.test/infoflow", EncodingAESKey: "key"}},
+		{"missing encoding key", botwebhook.Registration{CallbackURL: "https://callback.example.test/infoflow", Token: "token"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			roundTripper := &countingRoundTripper{}
-			client, err := NewClient(Config{
+			client, err := infoflow.NewClient(infoflow.Config{
 				AppKey: fixtureAppKey, AppSecret: fixtureSecret,
 				HTTPClient: &http.Client{Transport: roundTripper},
 			})
 			if err != nil {
-				t.Fatalf("NewClient() error = %v", err)
+				t.Fatalf("infoflow.NewClient() error = %v", err)
 			}
 			_, err = client.Bot.Webhook.Register(context.Background(), tt.registration)
-			var target *ConfigError
+			var target *infoflow.ConfigError
 			if !errors.As(err, &target) {
-				t.Fatalf("error = %T %v, want *ConfigError", err, err)
+				t.Fatalf("error = %T %v, want *infoflow.ConfigError", err, err)
 			}
-			if got := roundTripper.requests.Load(); got != 0 {
+			if got := roundTripper.Requests.Load(); got != 0 {
 				t.Fatalf("invalid registration made %d requests, want 0", got)
 			}
 		})
@@ -147,18 +148,18 @@ func TestWebhookRegisterSensitivePOSTDoesNotFollowRedirect(t *testing.T) {
 		redirectPolicyCalls++
 		return nil
 	}
-	client, err := NewClient(Config{
+	client, err := infoflow.NewClient(infoflow.Config{
 		AppKey: fixtureAppKey, AppSecret: fixtureSecret,
 		BaseURL: source.URL + "/api/v1", HTTPClient: callerClient,
 	})
 	if err != nil {
-		t.Fatalf("NewClient() error = %v", err)
+		t.Fatalf("infoflow.NewClient() error = %v", err)
 	}
-	_, err = client.Bot.Webhook.Register(context.Background(), webhook.Registration{
+	_, err = client.Bot.Webhook.Register(context.Background(), botwebhook.Registration{
 		CallbackURL: "https://callback.example.test/infoflow",
 		Token:       callbackSecret, EncodingAESKey: "sensitive-webhook-aes-key",
 	})
-	var targetError *HTTPError
+	var targetError *infoflow.HTTPError
 	if !errors.As(err, &targetError) || targetError.StatusCode != http.StatusPermanentRedirect {
 		t.Fatalf("Register() error = %T %#v, want HTTP 308", err, err)
 	}
@@ -184,13 +185,13 @@ func TestWebhookRegisterServiceErrorAndDiagnosticsAreRedacted(t *testing.T) {
 	defer server.Close()
 
 	observer := &callbackCaptureObserver{}
-	client := newFixtureClient(t, server, time.Now, func(cfg *Config) {
-		cfg.Realtime = RealtimeConfig{Observer: observer}
+	client := newFixtureClient(t, server, time.Now, func(cfg *infoflow.Config) {
+		cfg.Realtime = infoflow.RealtimeConfig{Observer: observer}
 	})
-	_, err := client.Bot.Webhook.Register(context.Background(), webhook.Registration{
+	_, err := client.Bot.Webhook.Register(context.Background(), botwebhook.Registration{
 		CallbackURL: "https://callback.example.test/infoflow", Token: callbackToken, EncodingAESKey: encodingKey,
 	})
-	var target *BusinessError
+	var target *infoflow.BusinessError
 	if !errors.As(err, &target) || target.Code != "40044" {
 		t.Fatalf("error = %T %#v", err, err)
 	}
@@ -205,50 +206,5 @@ func TestWebhookRegisterServiceErrorAndDiagnosticsAreRedacted(t *testing.T) {
 	}
 	if observer.records[0].RequestID == "" || observer.records[0].RequestID != observer.records[len(observer.records)-1].RequestID {
 		t.Fatalf("registration records are not correlated: %#v", observer.records)
-	}
-}
-
-func TestDecodeCallbackRegistrationUsesDedicatedEnvelope(t *testing.T) {
-	successes := []string{
-		`{"code":"ok","data":{}}`,
-		`{"code":"ok","data":{"code":0,"msg":"accepted"}}`,
-		`{"code":"ok","data":{"code":200,"logId":9007199254740993123}}`,
-	}
-	for _, fixture := range successes {
-		result, err := decodeCallbackRegistration([]byte(fixture))
-		if err != nil {
-			t.Errorf("decodeCallbackRegistration(%s) error = %v", fixture, err)
-			continue
-		}
-		if len(result.RawJSON()) == 0 {
-			t.Errorf("decodeCallbackRegistration(%s) returned no raw copy", fixture)
-		}
-	}
-
-	business := []string{
-		`{"code":"rejected","data":{}}`,
-		`{"code":"ok","data":{"code":40044,"msg":"rejected"}}`,
-	}
-	for _, fixture := range business {
-		_, err := decodeCallbackRegistration([]byte(fixture))
-		var target *BusinessError
-		if !errors.As(err, &target) {
-			t.Errorf("decodeCallbackRegistration(%s) error = %T %v, want BusinessError", fixture, err, err)
-		}
-	}
-
-	malformed := []string{
-		`{bad`,
-		`{"data":{"code":200}}`,
-		`{"code":0,"data":{"code":200}}`,
-		`{"errcode":0,"data":{"code":200}}`,
-		`{"code":"ok"}`,
-	}
-	for _, fixture := range malformed {
-		_, err := decodeCallbackRegistration([]byte(fixture))
-		var target *MalformedResponseError
-		if !errors.As(err, &target) {
-			t.Errorf("decodeCallbackRegistration(%s) error = %T %v, want MalformedResponseError", fixture, err, err)
-		}
 	}
 }

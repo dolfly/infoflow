@@ -1,4 +1,4 @@
-package infoflow
+package integration_test
 
 import (
 	"context"
@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	botim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
 )
 
 func TestCreateGroupPreservesPlatformCodeAndMessage(t *testing.T) {
@@ -15,12 +19,12 @@ func TestCreateGroupPreservesPlatformCodeAndMessage(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":321,"errmsg":"owner is not eligible"}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
-	var business *BusinessError
+	var business *infoflow.BusinessError
 	if !errors.As(err, &business) {
-		t.Fatalf("error = %T %v, want BusinessError", err, err)
+		t.Fatalf("error = %T %v, want infoflow.BusinessError", err, err)
 	}
 	if business.Code != "321" || business.Message != "owner is not eligible" {
 		t.Fatalf("business = %#v", business)
@@ -49,13 +53,13 @@ func TestCreateGroupBFlexConformance(t *testing.T) {
 				writeJSON(w, http.StatusOK, tt.body)
 			})
 			defer s.Close()
-			result, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
+			result, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
 				GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 			})
 			if tt.business != "" {
-				var business *BusinessError
+				var business *infoflow.BusinessError
 				if !errors.As(err, &business) {
-					t.Fatalf("error = %T %v, want BusinessError", err, err)
+					t.Fatalf("error = %T %v, want infoflow.BusinessError", err, err)
 				}
 				if business.Code != tt.business || business.Code == "ok" || business.RequestID != tt.requestID {
 					t.Fatalf("business = %#v", business)
@@ -63,9 +67,9 @@ func TestCreateGroupBFlexConformance(t *testing.T) {
 				return
 			}
 			if tt.malformed {
-				var malformed *MalformedResponseError
+				var malformed *infoflow.MalformedResponseError
 				if !errors.As(err, &malformed) {
-					t.Fatalf("error = %T %v, want MalformedResponseError", err, err)
+					t.Fatalf("error = %T %v, want infoflow.MalformedResponseError", err, err)
 				}
 				return
 			}
@@ -84,12 +88,12 @@ func TestCreateGroupBFlexMalformedRetainsRequestID(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"requestId":"r-incomplete"}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
-	var malformed *MalformedResponseError
+	var malformed *infoflow.MalformedResponseError
 	if !errors.As(err, &malformed) {
-		t.Fatalf("error = %T %v, want MalformedResponseError", err, err)
+		t.Fatalf("error = %T %v, want infoflow.MalformedResponseError", err, err)
 	}
 	if malformed.RequestID != "r-incomplete" {
 		t.Fatalf("request ID = %q", malformed.RequestID)
@@ -101,12 +105,12 @@ func TestCreateGroupBFlexDoesNotRecursivelySearchPayload(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"other":{"groupid":106}}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
-	var malformed *MalformedResponseError
+	var malformed *infoflow.MalformedResponseError
 	if !errors.As(err, &malformed) {
-		t.Fatalf("error = %T %v, want MalformedResponseError", err, err)
+		t.Fatalf("error = %T %v, want infoflow.MalformedResponseError", err, err)
 	}
 }
 
@@ -115,7 +119,7 @@ func TestCreateGroupBFlexRetainsExistingNestedCreateShape(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"data":{"groupid":105,"failMembers":["a@baidu.com"]}}}`)
 	})
 	defer s.Close()
-	result, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), CreateGroupRequest{
+	result, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
 		GroupName: "safe", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
 	})
 	if err != nil {
@@ -130,31 +134,31 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 	tests := []struct {
 		path, method string
 		response     string
-		call         func(*Client) error
+		call         func(*infoflow.Client) error
 		check        func(map[string]any) bool
 	}{
-		{"/api/v1/robot/group/updateName", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
-			_, e := c.Bot.IM.Group.UpdateName(context.Background(), UpdateGroupNameRequest{GroupID: 7, Name: "n"})
+		{"/api/v1/robot/group/updateName", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
+			_, e := c.Bot.IM.Group.UpdateName(context.Background(), botim.UpdateGroupNameRequest{GroupID: 7, Name: "n"})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["name"] == "n" }},
-		{"/api/v1/im/group/quit", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
-			_, e := c.Bot.IM.Group.Quit(context.Background(), GroupIDRequest{GroupID: 7})
+		{"/api/v1/im/group/quit", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
+			_, e := c.Bot.IM.Group.Quit(context.Background(), botim.GroupIDRequest{GroupID: 7})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) }},
-		{"/api/v1/im/group/sidebar", http.MethodPut, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
-			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: 1, CustomSidebar: 0})
+		{"/api/v1/im/group/sidebar", http.MethodPut, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
+			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), botim.SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: 1, CustomSidebar: 0})
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["sidebarLink"] == "https://x" }},
-		{"/api/v1/im/group/managers/set", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *Client) error {
-			_, e := c.Bot.IM.Group.SetManagers(context.Background(), SetManagersRequest{GroupID: 7, UserEmails: []string{"member@example.com"}, RobotAgentIDs: []int64{}})
+		{"/api/v1/im/group/managers/set", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
+			_, e := c.Bot.IM.Group.SetManagers(context.Background(), botim.SetManagersRequest{GroupID: 7, UserEmails: []string{"member@example.com"}, RobotAgentIDs: []int64{}})
 			return e
 		}, func(b map[string]any) bool {
 			users, usersOK := b["userEmails"].([]any)
 			robots, robotsOK := b["robotAgentIds"].([]any)
 			return b["groupId"] == float64(7) && usersOK && len(users) == 1 && users[0] == "member@example.com" && robotsOK && len(robots) == 0
 		}},
-		{"/api/v1/robot/commands/set", http.MethodPost, `{"code":"ok","data":{"errcode":200,"errmsg":"success","data":{}}}`, func(c *Client) error {
-			_, e := c.Bot.Robot.SetShortcutCommands(context.Background(), []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}})
+		{"/api/v1/robot/commands/set", http.MethodPost, `{"code":"ok","data":{"errcode":200,"errmsg":"success","data":{}}}`, func(c *infoflow.Client) error {
+			_, e := c.Bot.Robot.SetShortcutCommands(context.Background(), []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: "help", Description: "show"}}}})
 			return e
 		}, func(b map[string]any) bool { return len(b["all_commands"].([]any)) == 1 }},
 	}
@@ -180,21 +184,21 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 }
 
 func TestShortcutCommandRoutesAcceptNestedErrcode200(t *testing.T) {
-	commands := []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}}
+	commands := []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: "help", Description: "show"}}}}
 	tests := []struct {
 		name string
 		path string
-		call func(*Client) error
+		call func(*infoflow.Client) error
 	}{
-		{"get", "/api/v1/robot/commands/get", func(c *Client) error {
+		{"get", "/api/v1/robot/commands/get", func(c *infoflow.Client) error {
 			_, err := c.Bot.Robot.GetShortcutCommands(context.Background())
 			return err
 		}},
-		{"set", "/api/v1/robot/commands/set", func(c *Client) error {
+		{"set", "/api/v1/robot/commands/set", func(c *infoflow.Client) error {
 			_, err := c.Bot.Robot.SetShortcutCommands(context.Background(), commands)
 			return err
 		}},
-		{"append", "/api/v1/robot/commands/append", func(c *Client) error {
+		{"append", "/api/v1/robot/commands/append", func(c *infoflow.Client) error {
 			_, err := c.Bot.Robot.AppendShortcutCommands(context.Background(), commands)
 			return err
 		}},
@@ -216,21 +220,21 @@ func TestShortcutCommandRoutesAcceptNestedErrcode200(t *testing.T) {
 }
 
 func TestShortcutCommandRoutesRejectOtherNestedErrcodes(t *testing.T) {
-	commands := []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: "show"}}}}
+	commands := []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: "help", Description: "show"}}}}
 	tests := []struct {
 		name string
 		path string
-		call func(*Client) error
+		call func(*infoflow.Client) error
 	}{
-		{"get", "/api/v1/robot/commands/get", func(c *Client) error {
+		{"get", "/api/v1/robot/commands/get", func(c *infoflow.Client) error {
 			_, err := c.Bot.Robot.GetShortcutCommands(context.Background())
 			return err
 		}},
-		{"set", "/api/v1/robot/commands/set", func(c *Client) error {
+		{"set", "/api/v1/robot/commands/set", func(c *infoflow.Client) error {
 			_, err := c.Bot.Robot.SetShortcutCommands(context.Background(), commands)
 			return err
 		}},
-		{"append", "/api/v1/robot/commands/append", func(c *Client) error {
+		{"append", "/api/v1/robot/commands/append", func(c *infoflow.Client) error {
 			_, err := c.Bot.Robot.AppendShortcutCommands(context.Background(), commands)
 			return err
 		}},
@@ -245,9 +249,9 @@ func TestShortcutCommandRoutesRejectOtherNestedErrcodes(t *testing.T) {
 			})
 			defer s.Close()
 			err := tt.call(newFixtureClient(t, s, time.Now))
-			var business *BusinessError
+			var business *infoflow.BusinessError
 			if !errors.As(err, &business) || business.Code != "201" || business.Message != "rejected" {
-				t.Fatalf("shortcut %s error = %#v, want BusinessError code 201", tt.name, err)
+				t.Fatalf("shortcut %s error = %#v, want infoflow.BusinessError code 201", tt.name, err)
 			}
 		})
 	}
@@ -262,9 +266,9 @@ func TestUnrelatedRobotRouteStillRejectsNestedErrcode200(t *testing.T) {
 	})
 	defer s.Close()
 	_, err := newFixtureClient(t, s, time.Now).Bot.Robot.GetInfo(context.Background())
-	var business *BusinessError
+	var business *infoflow.BusinessError
 	if !errors.As(err, &business) || business.Code != "200" {
-		t.Fatalf("error = %#v, want BusinessError code 200", err)
+		t.Fatalf("error = %#v, want infoflow.BusinessError code 200", err)
 	}
 }
 
@@ -283,19 +287,19 @@ func TestModifyUserRemarkSerializesEmailAsUUAPPrefix(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0}}`)
 	})
 	defer s.Close()
-	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.ModifyUserRemark(context.Background(), ModifyUserRemarkRequest{ToUserID: "fixture-owner@baidu.com", GroupID: "7", Remark: "safe"})
+	_, err := newFixtureClient(t, s, time.Now).Bot.IM.Group.ModifyUserRemark(context.Background(), botim.ModifyUserRemarkRequest{ToUserID: "fixture-owner@baidu.com", GroupID: "7", Remark: "safe"})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestGroupWorkbenchLocalValidation(t *testing.T) {
-	c := &GroupService{}
-	if _, e := c.UpdateMenuVisible(context.Background(), UpdateMenuVisibilityRequest{GroupID: 1, CustomMenus: MenuVisibility{OperationType: "bad"}}); e == nil {
+	c := &botim.GroupService{}
+	if _, e := c.UpdateMenuVisible(context.Background(), botim.UpdateMenuVisibilityRequest{GroupID: 1, CustomMenus: botim.MenuVisibility{OperationType: "bad"}}); e == nil {
 		t.Fatal("expected menu validation")
 	}
-	r := &RobotService{}
-	if _, e := r.SetShortcutCommands(context.Background(), []ShortcutCommandGroup{{Type: 5}}); e == nil {
+	r := &robot.Service{}
+	if _, e := r.SetShortcutCommands(context.Background(), []robot.ShortcutCommandGroup{{Type: 5}}); e == nil {
 		t.Fatal("expected command validation")
 	}
 }
@@ -308,7 +312,7 @@ func TestShortcutCommandRoutesAcceptEmptyCommandsForSupportedType(t *testing.T) 
 			t.Fatalf("method = %s", r.Method)
 		}
 		var body struct {
-			AllCommands []ShortcutCommandGroup `json:"all_commands"`
+			AllCommands []robot.ShortcutCommandGroup `json:"all_commands"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
@@ -320,7 +324,7 @@ func TestShortcutCommandRoutesAcceptEmptyCommandsForSupportedType(t *testing.T) 
 	})
 	defer s.Close()
 	client := newFixtureClient(t, s, time.Now)
-	empty := []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{}}}
+	empty := []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{}}}
 	if _, err := client.Bot.Robot.SetShortcutCommands(context.Background(), empty); err != nil {
 		t.Fatalf("set empty commands: %v", err)
 	}
@@ -335,17 +339,21 @@ func TestShortcutCommandRoutesAcceptEmptyCommandsForSupportedType(t *testing.T) 
 func TestShortcutCommandValidationStillRejectsInvalidGroupsAndEntries(t *testing.T) {
 	tests := []struct {
 		name     string
-		commands []ShortcutCommandGroup
+		commands []robot.ShortcutCommandGroup
 	}{
-		{"unsupported type", []ShortcutCommandGroup{{Type: 5, Commands: []ShortcutCommand{}}}},
-		{"blank name", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "", Description: "show"}}}}},
-		{"blank description", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: ""}}}}},
-		{"name too long", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: strings.Repeat("n", 101), Description: "show"}}}}},
-		{"description too long", []ShortcutCommandGroup{{Type: 1, Commands: []ShortcutCommand{{Name: "help", Description: strings.Repeat("d", 101)}}}}},
+		{"unsupported type", []robot.ShortcutCommandGroup{{Type: 5, Commands: []robot.ShortcutCommand{}}}},
+		{"blank name", []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: "", Description: "show"}}}}},
+		{"blank description", []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: "help", Description: ""}}}}},
+		{"name too long", []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: strings.Repeat("n", 101), Description: "show"}}}}},
+		{"description too long", []robot.ShortcutCommandGroup{{Type: 1, Commands: []robot.ShortcutCommand{{Name: "help", Description: strings.Repeat("d", 101)}}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := validCommands(tt.commands); err == nil {
+			client, err := infoflow.NewClient(infoflow.Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Bot.Robot.SetShortcutCommands(context.Background(), tt.commands); err == nil {
 				t.Fatal("expected validation error")
 			}
 		})

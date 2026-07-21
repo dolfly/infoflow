@@ -1,4 +1,4 @@
-package infoflow
+package integration_test
 
 import (
 	"bytes"
@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+	botwebsocket "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 )
 
 func TestWebSocketModeRegistrarUsesDedicatedEnvelopeAndRouteHeaders(t *testing.T) {
@@ -70,7 +70,7 @@ func TestWebSocketModeRegistrarUsesDedicatedEnvelopeAndRouteHeaders(t *testing.T
 
 func TestWebSocketModeRegistrarErrorsAndObserverAreRedacted(t *testing.T) {
 	const callbackToken = "abcdef0123456789abcdef0123456789"
-	var records []realtime.Diagnostic
+	var records []events.Diagnostic
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api/v1/auth/app_access_token" {
 			respondWithToken(writer, 7200)
@@ -79,8 +79,8 @@ func TestWebSocketModeRegistrarErrorsAndObserverAreRedacted(t *testing.T) {
 		writeJSON(writer, http.StatusOK, `{"code":"ok","data":{"code":40044,"msg":"`+callbackToken+`"}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, time.Now, func(config *Config) {
-		config.Realtime.Observer = realtime.DiagnosticHandler(func(record realtime.Diagnostic) {
+	client := newFixtureClient(t, server, time.Now, func(config *infoflow.Config) {
+		config.Realtime.Observer = events.DiagnosticHandler(func(record events.Diagnostic) {
 			records = append(records, record)
 		})
 	})
@@ -125,15 +125,15 @@ func TestWebSocketModeRegistrarSensitivePOSTDoesNotFollowRedirect(t *testing.T) 
 		redirectPolicyCalls++
 		return nil
 	}
-	client, err := NewClient(Config{
+	client, err := infoflow.NewClient(infoflow.Config{
 		AppKey: fixtureAppKey, AppSecret: fixtureSecret,
 		BaseURL: source.URL + "/api/v1", HTTPClient: callerClient,
 	})
 	if err != nil {
-		t.Fatalf("NewClient() error = %v", err)
+		t.Fatalf("infoflow.NewClient() error = %v", err)
 	}
 	err = client.Bot.WebSocket.Register(context.Background(), callbackToken)
-	var targetError *HTTPError
+	var targetError *infoflow.HTTPError
 	if !errors.As(err, &targetError) || targetError.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatalf("RegisterWebSocket() error = %T %#v, want HTTP 307", err, err)
 	}
@@ -155,19 +155,19 @@ func (*rootFixtureTransport) Close() error { return nil }
 
 type rootFixtureDialer struct {
 	transport *rootFixtureTransport
-	callbacks infows.TransportCallbacks
+	callbacks botwebsocket.TransportCallbacks
 }
 
-func (dialer *rootFixtureDialer) Dial(_ context.Context, _ string, _ infows.DialOptions, callbacks infows.TransportCallbacks) (infows.Transport, error) {
+func (dialer *rootFixtureDialer) Dial(_ context.Context, _ string, _ botwebsocket.DialOptions, callbacks botwebsocket.TransportCallbacks) (botwebsocket.Transport, error) {
 	dialer.callbacks = callbacks
 	return dialer.transport, nil
 }
 
 func TestClientWebSocketSessionUsesSharedDispatcherAndObserver(t *testing.T) {
 	observed := make(chan struct{}, 1)
-	client, err := NewClient(Config{
+	client, err := infoflow.NewClient(infoflow.Config{
 		AppKey: "app-key", AppSecret: "app-secret",
-		Realtime: RealtimeConfig{Observer: realtime.DiagnosticHandler(func(record realtime.Diagnostic) {
+		Realtime: infoflow.RealtimeConfig{Observer: events.DiagnosticHandler(func(record events.Diagnostic) {
 			select {
 			case observed <- struct{}{}:
 			default:
@@ -175,7 +175,7 @@ func TestClientWebSocketSessionUsesSharedDispatcherAndObserver(t *testing.T) {
 		})},
 	})
 	if err != nil {
-		t.Fatalf("NewClient() error = %v", err)
+		t.Fatalf("infoflow.NewClient() error = %v", err)
 	}
 	delivered := make(chan events.Event, 1)
 	if err := client.Bot.Events.On("private.text", func(_ context.Context, event events.Event) error {
@@ -187,9 +187,9 @@ func TestClientWebSocketSessionUsesSharedDispatcherAndObserver(t *testing.T) {
 	transport := &rootFixtureTransport{writes: make(chan []byte, 8)}
 	dialer := &rootFixtureDialer{transport: transport}
 	disabled := false
-	session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{
-		EndpointAllocator: infows.EndpointAllocatorFunc(func(context.Context) (infows.Endpoint, error) {
-			return infows.Endpoint{URL: "wss://fixture.example.test/ws?connection_id=private"}, nil
+	session, err := client.Bot.WebSocket.NewSession(botwebsocket.SessionOptions{
+		EndpointAllocator: botwebsocket.EndpointAllocatorFunc(func(context.Context) (botwebsocket.Endpoint, error) {
+			return botwebsocket.Endpoint{URL: "wss://fixture.example.test/ws?connection_id=private"}, nil
 		}),
 		Dialer: dialer, AutoRegister: &disabled,
 	})
@@ -202,8 +202,8 @@ func TestClientWebSocketSessionUsesSharedDispatcherAndObserver(t *testing.T) {
 		t.Fatalf("Connect() error = %v", err)
 	}
 	<-transport.writes // immediate ping
-	frame, _ := infows.EncodeFrame(&infows.Frame{
-		SeqId: 1, LogId: "log", Method: int32(infows.MethodData), Payload: []byte(`{"MsgType":"text"}`),
+	frame, _ := botwebsocket.EncodeFrame(&botwebsocket.Frame{
+		SeqId: 1, LogId: "log", Method: int32(botwebsocket.MethodData), Payload: []byte(`{"MsgType":"text"}`),
 	})
 	dialer.callbacks.OnMessage(frame)
 	select {

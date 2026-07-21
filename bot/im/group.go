@@ -1,9 +1,8 @@
-package infoflow
+package im
 
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -18,11 +17,11 @@ type GroupService struct {
 	transport *transport.Client
 	tokens    *auth.TokenManager
 }
-type RobotService struct {
-	transport *transport.Client
-	tokens    *auth.TokenManager
-	logIDs    *clientMessageIDGenerator
+
+func NewGroupService(client *transport.Client, tokens *auth.TokenManager) GroupService {
+	return GroupService{transport: client, tokens: tokens}
 }
+
 type RawResult struct{ raw json.RawMessage }
 
 func (r RawResult) RawJSON() json.RawMessage { return append(json.RawMessage(nil), r.raw...) }
@@ -364,107 +363,3 @@ func (s *GroupService) ModifyUserRemark(ctx context.Context, r ModifyUserRemarkR
 	}
 	return s.call(ctx, "/im/group/modifyUserRemark", wire)
 }
-
-type ShortcutCommand struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-type ShortcutCommandGroup struct {
-	Type     int               `json:"type"`
-	Commands []ShortcutCommand `json:"commands"`
-}
-type FollowUser struct {
-	UserID     string `json:"userId"`
-	IsFollow   bool   `json:"isFollow"`
-	FollowTime string `json:"followTime"`
-}
-
-func (s *RobotService) call(ctx context.Context, route string, body any) (RawResult, error) {
-	return (&GroupService{transport: s.transport, tokens: s.tokens}).call(ctx, route, body)
-}
-func (s *RobotService) callShortcutCommands(ctx context.Context, route string, body any) (RawResult, error) {
-	return (&GroupService{transport: s.transport, tokens: s.tokens}).callWithResponseValidator(ctx, route, body, shortcutCommandSuccess)
-}
-func (s *RobotService) GetInfo(ctx context.Context) (RawResult, error) {
-	return s.call(ctx, "/imRobot/detail", map[string]any{})
-}
-func validCommands(c []ShortcutCommandGroup) error {
-	for _, g := range c {
-		if g.Type < 1 || g.Type > 4 {
-			return sdkerrors.NewConfig("commands", "groups must have a supported type")
-		}
-		for _, v := range g.Commands {
-			if strings.TrimSpace(v.Name) == "" || strings.TrimSpace(v.Description) == "" || len([]rune(v.Name)) > 100 || len([]rune(v.Description)) > 100 {
-				return sdkerrors.NewConfig("commands", "name and description must be 1..100 characters")
-			}
-		}
-	}
-	return nil
-}
-func (s *RobotService) GetShortcutCommands(ctx context.Context) (RawResult, error) {
-	return s.callShortcutCommands(ctx, "/robot/commands/get", map[string]any{})
-}
-func (s *RobotService) SetShortcutCommands(ctx context.Context, c []ShortcutCommandGroup) (RawResult, error) {
-	if e := validCommands(c); e != nil {
-		return RawResult{}, e
-	}
-	return s.callShortcutCommands(ctx, "/robot/commands/set", map[string]any{"all_commands": c})
-}
-func (s *RobotService) AppendShortcutCommands(ctx context.Context, c []ShortcutCommandGroup) (RawResult, error) {
-	if e := validCommands(c); e != nil {
-		return RawResult{}, e
-	}
-	return s.callShortcutCommands(ctx, "/robot/commands/append", map[string]any{"all_commands": c})
-}
-func (s *RobotService) GetUserFollowStatus(ctx context.Context, ids []string) ([]FollowUser, error) {
-	if ctx == nil || len(ids) == 0 || len(ids) > 100 {
-		return nil, sdkerrors.NewConfig("userIDs", "must contain 1 to 100 users")
-	}
-	for _, id := range ids {
-		if strings.TrimSpace(id) == "" {
-			return nil, sdkerrors.NewConfig("userIDs", "must not contain blank user")
-		}
-	}
-	v, e := s.call(ctx, "/app/agent/isFollow", map[string]any{"userids": ids})
-	if e != nil {
-		return nil, e
-	}
-	var w struct {
-		UserList []struct {
-			UserID     string `json:"userid"`
-			IsFollow   bool   `json:"isFollow"`
-			FollowTime string `json:"followTime"`
-		} `json:"userlist"`
-		Data struct {
-			UserList []struct {
-				UserID     string `json:"userid"`
-				IsFollow   bool   `json:"isFollow"`
-				FollowTime string `json:"followTime"`
-			} `json:"userlist"`
-		} `json:"data"`
-	}
-	if e = json.Unmarshal(v.raw, &w); e != nil {
-		return nil, sdkerrors.NewMalformed("follow response invalid", v.raw, e)
-	}
-	x := w.UserList
-	if len(x) == 0 {
-		x = w.Data.UserList
-	}
-	out := make([]FollowUser, len(x))
-	for i, u := range x {
-		out[i] = FollowUser{u.UserID, u.IsFollow, u.FollowTime}
-	}
-	return out, nil
-}
-func (s *RobotService) IsUserFollowing(ctx context.Context, id string) (bool, error) {
-	x, e := s.GetUserFollowStatus(ctx, []string{id})
-	if e != nil {
-		return false, e
-	}
-	if len(x) != 1 {
-		return false, sdkerrors.NewMalformed("follow response incomplete", nil, nil)
-	}
-	return x[0].IsFollow, nil
-}
-
-var _ = http.MethodPost

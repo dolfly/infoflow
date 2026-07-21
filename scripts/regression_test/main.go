@@ -207,9 +207,9 @@ var devCommands = map[string][][]string{
 	"legacy.calendar":        {{"go", "test", "./scripts/smoke_adapter", "-run", "Calendar"}},
 	"legacy.meeting":         {{"go", "test", "./scripts/smoke_adapter", "-run", "Meeting"}},
 	"package.install":        {{"go", "list", "./..."}, {"go", "list", "-m", "-json"}},
-	"personal.calendar":      {{"go", "test", ".", "-run", "User.*Calendar"}, {"go", "test", "./scripts/smoke_adapter", "-run", "UserUGateCalendar"}},
-	"personal.identity":      {{"go", "test", ".", "-run", "User"}, {"go", "test", "./bot/events", "-run", "Summary"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Identity|Grant|Summary"}},
-	"personal.meeting":       {{"go", "test", ".", "-run", "UserMeeting"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Meeting"}},
+	"user.calendar":          {{"go", "test", ".", "-run", "User.*Calendar"}, {"go", "test", "./scripts/smoke_adapter", "-run", "UserUGateCalendar"}},
+	"user.identity":          {{"go", "test", ".", "-run", "User"}, {"go", "test", "./bot/events", "-run", "Summary"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Identity|Grant|Summary"}},
+	"user.meeting":           {{"go", "test", ".", "-run", "UserMeeting"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Meeting"}},
 	"robot.commands":         {{"go", "test", ".", "-run", "GroupWorkbench"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Menu"}},
 	"robot.menu-callback":    {{"go", "test", ".", "-run", "Callback|Workbench"}, {"go", "test", "./scripts/realtime_smoke", "-run", "Webhook"}},
 	"robot.safe-online-core": {{"go", "test", ".", "-run", "Auth|Envelope|Error"}},
@@ -493,7 +493,7 @@ func copyFile(source, target string) error {
 }
 
 func snapshotFiles(root string) ([]string, error) {
-	output, err := command(root, "git", "ls-files", "-z")
+	output, err := command(root, "git", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
 	}
@@ -685,11 +685,11 @@ func capabilityForMethod(method publicMethod) string {
 	case strings.Contains(method.Package, "/bot/websocket"):
 		return "websocket.runtime"
 	case strings.Contains(method.ID, "UserCalendar"):
-		return "personal.calendar"
+		return "user.calendar"
 	case strings.Contains(method.ID, "UserMeeting"):
-		return "personal.meeting"
+		return "user.meeting"
 	case strings.Contains(method.ID, "UserAuth") || strings.Contains(method.ID, "Summary") || strings.Contains(method.ID, "Grant"):
-		return "personal.identity"
+		return "user.identity"
 	case strings.Contains(method.ID, "Streaming") || strings.Contains(method.ID, "VoiceInteraction"):
 		return "im.streaming-card"
 	case strings.Contains(method.ID, "GroupService"):

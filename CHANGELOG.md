@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Refactored the no-installed-user SDK surface into real `bot/**`, `user/**`,
+  and `userauthorization` packages. Removed prior root capability type paths
+  and SDK-owned `personal` terminology without compatibility aliases. Service
+  routes, payload keys, authentication, envelopes, and runtime behavior are
+  unchanged.
+
+## Unreleased
+
 - Bootstrap the independent Go module and repository documentation.
 - Add an app-token-aware `Client` with concurrency-safe token caching.
 - Add text sends to users and groups through `client.Bot.IM.Message`.

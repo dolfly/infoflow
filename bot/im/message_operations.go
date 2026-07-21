@@ -1,4 +1,4 @@
-package infoflow
+package im
 
 // The IM methods in this file intentionally keep polymorphic message content
 // as JSON. The platform documents several evolving content shapes; decoding a

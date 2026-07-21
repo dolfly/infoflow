@@ -1,17 +1,24 @@
-package infoflow
+package runtime
 
 import (
 	"sync"
 	"time"
 )
 
-type clientMessageIDGenerator struct {
+type MessageIDGenerator struct {
 	mu   sync.Mutex
 	last int64
 	now  func() time.Time
 }
 
-func (g *clientMessageIDGenerator) Next() int64 {
+func NewMessageIDGenerator(now func() time.Time) *MessageIDGenerator {
+	if now == nil {
+		now = time.Now
+	}
+	return &MessageIDGenerator{now: now}
+}
+
+func (g *MessageIDGenerator) Next() int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	value := g.now().UnixMilli()

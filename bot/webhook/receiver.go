@@ -22,7 +22,7 @@ import (
 	"unicode/utf8"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 )
 
 const (

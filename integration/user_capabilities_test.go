@@ -1,4 +1,4 @@
-package infoflow
+package integration_test
 
 import (
 	"context"
@@ -9,6 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
+	usercalendar "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user/calendar"
+	userim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user/im"
+	usermeeting "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user/meeting"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/userauthorization"
 )
 
@@ -31,7 +36,9 @@ func TestUserRobot2CProfileUsesAppAuthAndOneIdentityHeader(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) { c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL} })
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+	})
 	if _, err := client.UserAuthorization.List(context.Background(), userauthorization.ListRequest{}); err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +55,10 @@ func TestUserCalendarProfileDoesNotLeakAppAuth(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":0,"data":{}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) { c.User = UserConfig{UGateToken: "ugate-token", CalendarBaseURL: server.URL} })
-	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{UGateToken: "ugate-token", CalendarBaseURL: server.URL}
+	})
+	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), usercalendar.FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -65,60 +74,41 @@ func TestUserUGateJSONInputUsesOnlyTokenField(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":0,"data":{}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.User = UserConfig{UGateToken: `{"token":"cache-token","expires_at":"ignored"}`, CalendarBaseURL: server.URL}
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{UGateToken: `{"token":"cache-token","expires_at":"ignored"}`, CalendarBaseURL: server.URL}
 	})
-	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
+	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), usercalendar.FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestUserUGateJSONWithoutTokenDoesNotRequest(t *testing.T) {
 	roundTripper := &countingRoundTripper{}
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, User: UserConfig{UGateToken: `{}`}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, User: user.Config{UGateToken: `{}`}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err == nil {
+	if _, err := client.User.Calendar.GetFreeBusy(context.Background(), usercalendar.FreeBusyRequest{StartTime: 1, EndTime: 2, Emails: []string{"safe@example.test"}}); err == nil {
 		t.Fatal("invalid JSON UGate token accepted")
 	}
-	if roundTripper.requests.Load() != 0 {
-		t.Fatalf("requests = %d", roundTripper.requests.Load())
-	}
-}
-
-func TestSummaryCorrelationKnownDataDataPaths(t *testing.T) {
-	for _, raw := range []json.RawMessage{
-		json.RawMessage(`{"data":{"request_id":"r1","task_id":"t1"}}`),
-		json.RawMessage(`{"data":{"data":{"requestId":"r2","taskId":"t2"}}}`),
-	} {
-		id, task := summaryCorrelation(map[string]json.RawMessage{"data": raw})
-		if id == "" || task == "" {
-			t.Fatalf("correlation missing for %s: %q/%q", raw, id, task)
-		}
-	}
-}
-
-func TestSummaryUsesRootRawEnvelopeCorrelation(t *testing.T) {
-	result, err := summary(UserRawResult{Data: json.RawMessage(`{"ack":true}`), raw: json.RawMessage(`{"request_id":"root-r","data":{"task_id":"root-t"}}`)}, nil)
-	if err != nil || result.RequestID != "root-r" || result.TaskID != "root-t" {
-		t.Fatalf("result=%#v err=%v", result, err)
+	if roundTripper.Requests.Load() != 0 {
+		t.Fatalf("requests = %d", roundTripper.Requests.Load())
 	}
 }
 
 func TestUserMeetingValidationDoesNotCallNetwork(t *testing.T) {
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}, User: UserConfig{UGateToken: "token"}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}, User: user.Config{UGateToken: "token"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.User.Meeting.CallMeeting(context.Background(), CallMeetingRequest{}); err == nil {
+	if _, err := client.User.Meeting.CallMeeting(context.Background(), usermeeting.CallRequest{}); err == nil {
 		t.Fatal("CallMeeting accepted invalid input")
 	}
 }
 
 func TestUserGrantAndRevokeRequireUserWithoutNetwork(t *testing.T) {
 	roundTripper := &countingRoundTripper{}
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, User: UserConfig{Robot2CToken: "robot"}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: roundTripper}, User: user.Config{Robot2CToken: "robot"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,8 +118,8 @@ func TestUserGrantAndRevokeRequireUserWithoutNetwork(t *testing.T) {
 	if _, err := client.UserAuthorization.Revoke(context.Background(), userauthorization.RevokeRequest{InstanceID: "instance"}); err == nil {
 		t.Fatal("Revoke accepted missing user")
 	}
-	if roundTripper.requests.Load() != 0 {
-		t.Fatalf("requests = %d", roundTripper.requests.Load())
+	if roundTripper.Requests.Load() != 0 {
+		t.Fatalf("requests = %d", roundTripper.Requests.Load())
 	}
 }
 
@@ -150,7 +140,9 @@ func TestUserGrantSerializesUser(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) { c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL} })
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+	})
 	if _, err := client.UserAuthorization.Grant(context.Background(), userauthorization.GrantRequest{User: "safe-user", InstanceID: "instance", Permissions: []string{"scope"}, ExpiredDays: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -182,10 +174,10 @@ func TestUserLatestContactsParsesNestedResultSetAndKeepsPaging(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":0,"msg":"success","data":{"code":0,"timestamp":"200","top_list":[{"id":"top-1","type":"2","name":"Top"}],"change_set":[{"id":"change-2","type":"2","name":"Change 2"}],"delete_set":[],"unknown_set":[]}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	result, err := client.User.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 2})
+	result, err := client.User.IM.Message.GetLatestContacts(context.Background(), userim.LatestContactsRequest{MaxPages: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,17 +206,17 @@ func TestUserLatestContactsRawRequiresExplicitOptIn(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":0,"msg":"success","data":{"code":0,"timestamp":"0","result_set":{"top_list":[{"id":"contact-1","type":"2","name":"Contact"}]}}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	withoutRaw, err := client.User.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 1})
+	withoutRaw, err := client.User.IM.Message.GetLatestContacts(context.Background(), userim.LatestContactsRequest{MaxPages: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(withoutRaw.RawPages) != 0 || len(withoutRaw.Contacts) != 1 || len(withoutRaw.Contacts[0].Raw) != 0 {
 		t.Fatalf("default raw output=%#v", withoutRaw)
 	}
-	withRaw, err := client.User.IM.Message.GetLatestContacts(context.Background(), LatestContactsRequest{MaxPages: 1, IncludeRaw: true})
+	withRaw, err := client.User.IM.Message.GetLatestContacts(context.Background(), userim.LatestContactsRequest{MaxPages: 1, IncludeRaw: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +238,11 @@ func TestUserSummaryRejectsNestedBusinessErrorBeforeAsyncWait(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":40001,"message":"invalid param","requestId":"request-1"}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	_, err := client.User.IM.Message.CreateSummary(context.Background(), CreateSummaryRequest{ChatID: "group-1", ChatType: "2", StartTime: 1000, EndTime: 2000})
-	var business *BusinessError
+	_, err := client.User.IM.Message.CreateSummary(context.Background(), userim.CreateSummaryRequest{ChatID: "group-1", ChatType: "2", StartTime: 1000, EndTime: 2000})
+	var business *infoflow.BusinessError
 	if !errors.As(err, &business) || business.Code != "40001" || business.Message != "invalid param" || business.RequestID != "request-1" {
 		t.Fatalf("error=%T %#v", err, err)
 	}
@@ -269,10 +261,10 @@ func TestUserImportSummaryRequestShapeUsesStringTimesAndCurrentFilters(t *testin
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"taskId":"task-1"}}`)
 	}))
 	defer server.Close()
-	client := newFixtureClient(t, server, nil, func(c *Config) {
-		c.User = UserConfig{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
+	client := newFixtureClient(t, server, nil, func(c *infoflow.Config) {
+		c.User = user.Config{Robot2CToken: "robot-token", Robot2CBaseURL: server.URL}
 	})
-	result, err := client.User.IM.Message.ImportSummary(context.Background(), ImportSummaryRequest{StartQueryTime: 1000, EndQueryTime: 2000, TopicType: "1", Intent: " intent text ", UnreadType: "1"})
+	result, err := client.User.IM.Message.ImportSummary(context.Background(), userim.ImportSummaryRequest{StartQueryTime: 1000, EndQueryTime: 2000, TopicType: "1", Intent: " intent text ", UnreadType: "1"})
 	if err != nil || result.TaskID != "task-1" {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
@@ -280,12 +272,12 @@ func TestUserImportSummaryRequestShapeUsesStringTimesAndCurrentFilters(t *testin
 
 func TestUserSummaryRejectsUnknownChatTypeWithoutNetwork(t *testing.T) {
 	transport := &countingRoundTripper{}
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: transport}, User: UserConfig{Robot2CToken: "robot"}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: transport}, User: user.Config{Robot2CToken: "robot"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.User.IM.Message.CreateSummary(context.Background(), CreateSummaryRequest{ChatID: "group-1", ChatType: "group", StartTime: 1000, EndTime: 2000})
-	if err == nil || transport.requests.Load() != 0 {
-		t.Fatalf("err=%v requests=%d", err, transport.requests.Load())
+	_, err = client.User.IM.Message.CreateSummary(context.Background(), userim.CreateSummaryRequest{ChatID: "group-1", ChatType: "group", StartTime: 1000, EndTime: 2000})
+	if err == nil || transport.Requests.Load() != 0 {
+		t.Fatalf("err=%v requests=%d", err, transport.Requests.Load())
 	}
 }

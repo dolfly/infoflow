@@ -1,4 +1,4 @@
-package infoflow
+package im
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/envelope"
+	internalruntime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/runtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
 )
@@ -15,7 +16,11 @@ import (
 type MessageService struct {
 	transport  *transport.Client
 	tokens     *auth.TokenManager
-	messageIDs *clientMessageIDGenerator
+	messageIDs *internalruntime.MessageIDGenerator
+}
+
+func NewMessageService(client *transport.Client, tokens *auth.TokenManager, messageIDs *internalruntime.MessageIDGenerator) MessageService {
+	return MessageService{transport: client, tokens: tokens, messageIDs: messageIDs}
 }
 
 // SendToUserResult is the typed result of a user text send.

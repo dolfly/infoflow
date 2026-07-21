@@ -1,4 +1,4 @@
-package infoflow
+package websocket
 
 import (
 	"context"
@@ -7,30 +7,36 @@ import (
 	"strconv"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/callback"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+	internalruntime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/runtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
 )
 
 // WebSocketService creates independent sessions bound to the Client's shared
 // dispatcher, credentials, callback registrar, and redaction policy.
-type WebSocketService struct {
+type Service struct {
 	dispatcher    *events.Dispatcher
 	transport     *transport.Client
 	tokens        *auth.TokenManager
-	logIDs        *clientMessageIDGenerator
-	realtime      RealtimeConfig
+	logIDs        *internalruntime.MessageIDGenerator
+	observer      events.Observer
+	onError       events.ErrorHandler
 	appKey        string
 	appSecret     string
 	httpClient    *http.Client
-	dialerFactory func(*http.Client) infows.Dialer
+	dialerFactory func(*http.Client) Dialer
 }
 
 // NewSession performs configuration validation only; Connect performs Phase
 // 1 and Phase 2. Advanced fakes supplied in options take precedence.
-func (service WebSocketService) NewSession(options infows.SessionOptions) (*infows.Session, error) {
+func NewService(dispatcher *events.Dispatcher, client *transport.Client, tokens *auth.TokenManager, logIDs *internalruntime.MessageIDGenerator, observer events.Observer, onError events.ErrorHandler, appKey, appSecret string, httpClient *http.Client) Service {
+	return Service{dispatcher: dispatcher, transport: client, tokens: tokens, logIDs: logIDs, observer: observer, onError: onError, appKey: appKey, appSecret: appSecret, httpClient: httpClient, dialerFactory: func(client *http.Client) Dialer { return NewCoderDialer(client) }}
+}
+
+func (service Service) NewSession(options SessionOptions) (*Session, error) {
 	httpClient := options.HTTPClient
 	if httpClient == nil {
 		httpClient = service.httpClient
@@ -39,14 +45,14 @@ func (service WebSocketService) NewSession(options infows.SessionOptions) (*info
 		options.Dispatcher = service.dispatcher
 	}
 	if options.Observer == nil && options.Diagnostics == nil {
-		options.Observer = service.realtime.resolvedObserver()
+		options.Observer = service.observer
 	}
 	if options.OnError == nil {
-		options.OnError = service.realtime.OnError
+		options.OnError = service.onError
 	}
 	if options.EndpointAllocator == nil {
 		observer := realtime.Observers(options.Observer, options.Diagnostics)
-		allocator, err := infows.NewEndpointAllocator(infows.EndpointOptions{
+		allocator, err := NewEndpointAllocator(EndpointOptions{
 			AppKey: service.appKey, AppSecret: service.appSecret, Gateway: options.Gateway,
 			Timeout: options.EndpointTimeout, HTTPClient: httpClient,
 			Observer: observer, LookupEnv: options.LookupEnv, Now: options.Now,
@@ -62,19 +68,19 @@ func (service WebSocketService) NewSession(options infows.SessionOptions) (*info
 	if options.Registrar == nil {
 		options.Registrar = websocketModeRegistrar{service: service}
 	}
-	return infows.NewSession(options)
+	return NewSession(options)
 }
 
 // Register synchronously switches the platform callback mode to WebSocket.
 // NewSession performs the same call automatically by default; this explicit
 // form is useful when an operator must order registration and later restore a
 // previous callback mode without a delayed registration race.
-func (service WebSocketService) Register(ctx context.Context, callbackToken string) error {
+func (service Service) Register(ctx context.Context, callbackToken string) error {
 	return (websocketModeRegistrar{service: service}).RegisterWebSocket(ctx, callbackToken)
 }
 
 type websocketModeRegistrar struct {
-	service WebSocketService
+	service Service
 }
 
 type websocketRegistrationRequest struct {
@@ -93,7 +99,7 @@ func (registrar websocketModeRegistrar) RegisterWebSocket(ctx context.Context, c
 		return sdkerrors.NewConfig("callbackToken", "must be a 32-character lowercase hex value")
 	}
 	ctx, requestID := realtime.EnsureRequestID(ctx)
-	observer := registrar.service.realtime.resolvedObserver()
+	observer := registrar.service.observer
 	realtime.Emit(observer, realtime.Diagnostic{
 		Event: "ws.registration.start", Level: "debug", Component: "websocket",
 		Operation: "registration", Route: "POST_robot_callback_update", Result: "started", RequestID: requestID,
@@ -119,7 +125,7 @@ func (registrar websocketModeRegistrar) RegisterWebSocket(ctx context.Context, c
 		registrar.failure(requestID, "http")
 		return err
 	}
-	if _, err := decodeCallbackRegistration(raw); err != nil {
+	if _, err := callback.DecodeRegistration(raw); err != nil {
 		registrar.failure(requestID, "business_or_malformed")
 		return err
 	}
@@ -131,11 +137,11 @@ func (registrar websocketModeRegistrar) RegisterWebSocket(ctx context.Context, c
 }
 
 func (registrar websocketModeRegistrar) failure(requestID, category string) {
-	realtime.Report(registrar.service.realtime.OnError, realtime.RuntimeError{
+	realtime.Report(registrar.service.onError, realtime.RuntimeError{
 		Component: "websocket", Operation: "registration", Category: category,
 		Route: "POST_robot_callback_update",
 	})
-	realtime.Emit(registrar.service.realtime.resolvedObserver(), realtime.Diagnostic{
+	realtime.Emit(registrar.service.observer, realtime.Diagnostic{
 		Event: "ws.registration.failure", Level: "warn", Component: "websocket",
 		Operation: "registration", Route: "POST_robot_callback_update", Result: "failure",
 		ErrorType: category, RequestID: requestID,

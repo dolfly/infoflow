@@ -16,6 +16,8 @@ import (
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
+	userim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user/im"
 )
 
 type capture struct {
@@ -97,7 +99,7 @@ func readEnvFile(path string) (map[string]string, error) {
 	return values, nil
 }
 
-func writeArtifact(path string, record capturedRequest, ack infoflow.SummaryResult, err error, registered bool) error {
+func writeArtifact(path string, record capturedRequest, ack userim.SummaryResult, err error, registered bool) error {
 	artifact := map[string]any{
 		"method":                          "POST /im/robot/summary",
 		"diagnostic_only_not_async_smoke": true,
@@ -159,14 +161,14 @@ func run() error {
 	client, err := infoflow.NewClient(infoflow.Config{
 		AppKey: appKey, AppSecret: appSecret,
 		HTTPClient: &http.Client{Transport: captureTransport, Timeout: 30 * time.Second},
-		User:       infoflow.UserConfig{UGateToken: token.Token},
+		User:       user.Config{UGateToken: token.Token},
 	})
 	if err != nil {
 		return err
 	}
 	if os.Getenv("INFOFLOW_DIAGNOSTIC_HTTP_ONLY") == "1" {
 		end := time.Now().UnixMilli()
-		ack, callErr := client.User.IM.Message.CreateSummary(context.Background(), infoflow.CreateSummaryRequest{
+		ack, callErr := client.User.IM.Message.CreateSummary(context.Background(), userim.CreateSummaryRequest{
 			ChatID: "12250027", ChatType: "2", StartTime: end - int64(time.Hour/time.Millisecond), EndTime: end,
 		})
 		captureTransport.mu.Lock()
@@ -217,7 +219,7 @@ func run() error {
 		return fmt.Errorf("websocket callback registration failed: %w", err)
 	}
 	end := time.Now().UnixMilli()
-	ack, callErr := client.User.IM.Message.CreateSummary(ctx, infoflow.CreateSummaryRequest{
+	ack, callErr := client.User.IM.Message.CreateSummary(ctx, userim.CreateSummaryRequest{
 		ChatID: "12250027", ChatType: "2", StartTime: end - int64(time.Hour/time.Millisecond), EndTime: end,
 	})
 	captureTransport.mu.Lock()

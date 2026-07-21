@@ -1,6 +1,6 @@
 package events
 
-import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/realtime"
+import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 
 // Diagnostic is the redacted lifecycle record shared by Bot event mechanisms.
 type Diagnostic = realtime.Diagnostic

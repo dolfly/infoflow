@@ -214,7 +214,7 @@ func TestCapabilityForMethodUsesPublicPackageAndReceiver(t *testing.T) {
 		want   string
 	}{
 		{publicMethod{Package: modulePath + "/bot/events", ID: modulePath + "/bot/events.Dispatcher.Dispatch"}, "event.dispatcher"},
-		{publicMethod{Package: modulePath, ID: modulePath + ".UserCalendarService.List"}, "personal.calendar"},
+		{publicMethod{Package: modulePath, ID: modulePath + ".UserCalendarService.List"}, "user.calendar"},
 		{publicMethod{Package: modulePath, ID: modulePath + ".MessageService.SendToUser"}, "im.message.send"},
 	}
 	for _, test := range tests {

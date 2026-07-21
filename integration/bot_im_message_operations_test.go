@@ -1,36 +1,38 @@
-package infoflow
+package integration_test
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	botim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 )
 
 func TestSendUserMessageRequestShapes(t *testing.T) {
 	tests := []struct {
 		name    string
-		request SendUserMessageRequest
+		request botim.SendUserMessageRequest
 		check   func(*testing.T, map[string]any)
 	}{
-		{"text", SendUserMessageRequest{ToUser: "u", Type: "text", Text: "hello"}, func(t *testing.T, body map[string]any) { assertContent(t, body, "text", "hello") }},
-		{"markdown with reply", SendUserMessageRequest{ToUser: "u", Type: "md", Text: "# heading", Reply: []UserReply{{Content: "old", UID: "u", MessageID: "1", MessageID2: "2"}}}, func(t *testing.T, body map[string]any) {
+		{"text", botim.SendUserMessageRequest{ToUser: "u", Type: "text", Text: "hello"}, func(t *testing.T, body map[string]any) { assertContent(t, body, "text", "hello") }},
+		{"markdown with reply", botim.SendUserMessageRequest{ToUser: "u", Type: "md", Text: "# heading", Reply: []botim.UserReply{{Content: "old", UID: "u", MessageID: "1", MessageID2: "2"}}}, func(t *testing.T, body map[string]any) {
 			assertContent(t, body, "md", "# heading")
 			if len(body["reply"].([]any)) != 1 {
 				t.Fatal("reply was not serialized")
 			}
 		}},
-		{"image", SendUserMessageRequest{ToUser: "u", Type: "image", Image: "base64"}, func(t *testing.T, body map[string]any) { assertContent(t, body, "image", "base64") }},
-		{"rich text", SendUserMessageRequest{ToUser: "u", Type: "richtext", RichText: []RichTextNode{{Type: "text", Text: "hello"}, {Type: "a", Href: "https://example.test", Label: "link"}}}, func(t *testing.T, body map[string]any) {
+		{"image", botim.SendUserMessageRequest{ToUser: "u", Type: "image", Image: "base64"}, func(t *testing.T, body map[string]any) { assertContent(t, body, "image", "base64") }},
+		{"rich text", botim.SendUserMessageRequest{ToUser: "u", Type: "richtext", RichText: []botim.RichTextNode{{Type: "text", Text: "hello"}, {Type: "a", Href: "https://example.test", Label: "link"}}}, func(t *testing.T, body map[string]any) {
 			if len(body["richtext"].(map[string]any)["content"].([]any)) != 2 {
 				t.Fatal("rich text nodes were not serialized")
 			}
 		}},
-		{"news", SendUserMessageRequest{ToUser: "u", Type: "news", Articles: []NewsArticle{{Title: "title", URL: "https://example.test"}}}, func(t *testing.T, body map[string]any) {
+		{"news", botim.SendUserMessageRequest{ToUser: "u", Type: "news", Articles: []botim.NewsArticle{{Title: "title", URL: "https://example.test"}}}, func(t *testing.T, body map[string]any) {
 			if len(body["news"].(map[string]any)["articles"].([]any)) != 1 {
 				t.Fatal("news article was not serialized")
 			}
@@ -84,7 +86,7 @@ func TestSendGroupMessageRequestAndEnvelope(t *testing.T) {
 		writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"data":{"messageid":4,"msgseqid":5,"ctime":6}}}`)
 	})
 	defer server.Close()
-	result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 7, Type: "md", Body: []GroupBody{{Type: "MD", Content: "hello"}, {Type: "AT", AtUserIDs: []string{"u"}}}, Reply: &GroupReply{MessageID: "m", Preview: "p", IMID: "i"}})
+	result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.SendGroupMessage(context.Background(), botim.SendGroupMessageRequest{GroupID: 7, Type: "md", Body: []botim.GroupBody{{Type: "MD", Content: "hello"}, {Type: "AT", AtUserIDs: []string{"u"}}}, Reply: &botim.GroupReply{MessageID: "m", Preview: "p", IMID: "i"}})
 	if err != nil || result.MessageID != 4 || result.MessageSequenceID != 5 || result.CreatedAtMillis != 6 {
 		t.Fatalf("result = %#v, err = %v", result, err)
 	}
@@ -100,11 +102,11 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"message":"ok","data":{"hasMore":false,"items":[{"msgType":"text","msgId":"1","content":{"blocks":[{"type":"image","downloadUrl":"temporary"}]}}]}}}`)
 		})
 		defer server.Close()
-		result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 7, StartTime: 1, EndTime: 2, PageToken: "next"})
+		result, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.ListGroupMessages(context.Background(), botim.ListGroupMessagesRequest{ReceiverID: 7, StartTime: 1, EndTime: 2, PageToken: "next"})
 		if err != nil || len(result.Items) != 1 || !strings.Contains(string(result.Items[0].Content), "downloadUrl") {
 			t.Fatalf("result = %#v, err = %v", result, err)
 		}
-		assertFreshRaw(t, result.RawJSON, result.raw)
+		assertFreshRaw(t, result.RawJSON, result.RawJSON())
 	})
 	t.Run("detail includes complete nested-message parameters", func(t *testing.T) {
 		server := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +119,7 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"message":"ok","data":{"items":[{"msgType":"merged-message","msgId":"8","content":{"title":"x"}}]}}}`)
 		})
 		defer server.Close()
-		items, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.GetMessage(context.Background(), GetMessageRequest{FromID: "u", ReceiverID: 7, ReceiverType: 2, MessageID: 8, InnerMessageID: 9, InnerFromID: 10, InnerReceiverID: 11, InnerReceiverType: 2})
+		items, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.GetMessage(context.Background(), botim.GetMessageRequest{FromID: "u", ReceiverID: 7, ReceiverType: 2, MessageID: 8, InnerMessageID: 9, InnerFromID: 10, InnerReceiverID: 11, InnerReceiverType: 2})
 		if err != nil || len(items) != 1 {
 			t.Fatalf("items = %#v, err = %v", items, err)
 		}
@@ -127,7 +129,7 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":200,"data":{"hasMore":true,"pageToken":"same"}}}`)
 		})
 		defer server.Close()
-		_, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 1, StartTime: 1, EndTime: 2, PageToken: "same"})
+		_, err := newFixtureClient(t, server, time.Now).Bot.IM.Message.ListGroupMessages(context.Background(), botim.ListGroupMessagesRequest{ReceiverID: 1, StartTime: 1, EndTime: 2, PageToken: "same"})
 		if err == nil {
 			t.Fatal("expected non-progressing page error")
 		}
@@ -137,19 +139,19 @@ func TestMessageReadRequestsResponsesAndErrors(t *testing.T) {
 func TestMessageManagementRequestEnvelopesAndErrors(t *testing.T) {
 	tests := []struct {
 		name, path, response string
-		call                 func(*MessageService) error
+		call                 func(*botim.MessageService) error
 	}{
-		{"revoke user", "/api/v1/app/message/revoke", `{"errcode":0}`, func(s *MessageService) error {
-			return s.RevokeUserMessage(context.Background(), RevokeUserMessageRequest{MessageKey: "m", AgentID: 1})
+		{"revoke user", "/api/v1/app/message/revoke", `{"errcode":0}`, func(s *botim.MessageService) error {
+			return s.RevokeUserMessage(context.Background(), botim.RevokeUserMessageRequest{MessageKey: "m", AgentID: 1})
 		}},
-		{"revoke group", "/api/v1/robot/group/msgRecall", `{"errcode":0}`, func(s *MessageService) error {
-			return s.RevokeGroupMessage(context.Background(), RevokeGroupMessageRequest{GroupID: 1, MessageID: 2, MessageSequenceID: 3})
+		{"revoke group", "/api/v1/robot/group/msgRecall", `{"errcode":0}`, func(s *botim.MessageService) error {
+			return s.RevokeGroupMessage(context.Background(), botim.RevokeGroupMessageRequest{GroupID: 1, MessageID: 2, MessageSequenceID: 3})
 		}},
-		{"pin", "/api/v1/robot/group/stickOnTop", `{"errcode":0}`, func(s *MessageService) error {
-			return s.SetGroupMessagePin(context.Background(), PinGroupMessageRequest{GroupID: 1, MessageID: 2, Operation: 1})
+		{"pin", "/api/v1/robot/group/stickOnTop", `{"errcode":0}`, func(s *botim.MessageService) error {
+			return s.SetGroupMessagePin(context.Background(), botim.PinGroupMessageRequest{GroupID: 1, MessageID: 2, Operation: 1})
 		}},
-		{"emoji add", "/api/v1/im/message/emoji/add", `{"code":"ok","data":{"bizCode":200}}`, func(s *MessageService) error { return s.AddEmoji(context.Background(), validEmojiRequest()) }},
-		{"emoji delete", "/api/v1/im/message/emoji/del", `{"code":"ok","data":{"bizCode":200}}`, func(s *MessageService) error { return s.DeleteEmoji(context.Background(), validEmojiRequest()) }},
+		{"emoji add", "/api/v1/im/message/emoji/add", `{"code":"ok","data":{"bizCode":200}}`, func(s *botim.MessageService) error { return s.AddEmoji(context.Background(), validEmojiRequest()) }},
+		{"emoji delete", "/api/v1/im/message/emoji/del", `{"code":"ok","data":{"bizCode":200}}`, func(s *botim.MessageService) error { return s.DeleteEmoji(context.Background(), validEmojiRequest()) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,7 +177,7 @@ func TestMessageManagementRequestEnvelopesAndErrors(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"errcode":40000,"errmsg":"rejected"}`)
 		})
 		defer server.Close()
-		if err := newFixtureClient(t, server, time.Now).Bot.IM.Message.RevokeUserMessage(context.Background(), RevokeUserMessageRequest{MessageKey: "m", AgentID: 1}); err == nil {
+		if err := newFixtureClient(t, server, time.Now).Bot.IM.Message.RevokeUserMessage(context.Background(), botim.RevokeUserMessageRequest{MessageKey: "m", AgentID: 1}); err == nil {
 			t.Fatal("expected business error")
 		}
 	})
@@ -213,7 +215,7 @@ func TestVoiceInteractionAndStreamingProtocols(t *testing.T) {
 		})
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		if err := client.Bot.IM.Message.SendInteractionMessage(context.Background(), InteractionMessageRequest{Header: InteractionHeader{ToType: "group", ToID: 1}, Body: []InteractionBody{{Type: "TEXT", Content: "ok"}}}); err != nil {
+		if err := client.Bot.IM.Message.SendInteractionMessage(context.Background(), botim.InteractionMessageRequest{Header: botim.InteractionHeader{ToType: "group", ToID: 1}, Body: []botim.InteractionBody{{Type: "TEXT", Content: "ok"}}}); err != nil {
 			t.Fatal(err)
 		}
 		for _, call := range []func(context.Context, json.RawMessage) (json.RawMessage, error){client.Bot.IM.Message.CreateStreamingCard, client.Bot.IM.Message.UpdateUserStreamingCard, client.Bot.IM.Message.UpdateGroupStreamingCard} {
@@ -229,49 +231,49 @@ func TestVoiceInteractionAndStreamingProtocols(t *testing.T) {
 }
 
 func TestExtendedMessageValidation(t *testing.T) {
-	client, err := NewClient(Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}})
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, HTTPClient: &http.Client{Transport: &countingRoundTripper{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tooManyUsers := make([]string, 51)
-	tooManyImages := make([]InteractionBody, 6)
+	tooManyImages := make([]botim.InteractionBody, 6)
 	for i := range tooManyImages {
-		tooManyImages[i] = InteractionBody{Type: "IMAGE", Content: "x"}
+		tooManyImages[i] = botim.InteractionBody{Type: "IMAGE", Content: "x"}
 	}
 	cases := []func() error{
 		func() error {
-			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "file"})
+			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), botim.SendUserMessageRequest{ToUser: "u", Type: "file"})
 			return e
 		},
 		func() error {
-			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "richtext", RichText: []RichTextNode{{Type: "a", Href: "x"}}})
+			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), botim.SendUserMessageRequest{ToUser: "u", Type: "richtext", RichText: []botim.RichTextNode{{Type: "a", Href: "x"}}})
 			return e
 		},
 		func() error {
-			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), SendUserMessageRequest{ToUser: "u", Type: "news", Articles: []NewsArticle{{Title: ""}}})
+			_, e := client.Bot.IM.Message.SendUserMessage(context.Background(), botim.SendUserMessageRequest{ToUser: "u", Type: "news", Articles: []botim.NewsArticle{{Title: ""}}})
 			return e
 		},
 		func() error {
-			_, e := client.Bot.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 1, Type: "TEXT", ClientMessageID: -1, Body: []GroupBody{{Type: "TEXT", Content: "x"}}})
+			_, e := client.Bot.IM.Message.SendGroupMessage(context.Background(), botim.SendGroupMessageRequest{GroupID: 1, Type: "TEXT", ClientMessageID: -1, Body: []botim.GroupBody{{Type: "TEXT", Content: "x"}}})
 			return e
 		},
 		func() error {
-			_, e := client.Bot.IM.Message.SendGroupMessage(context.Background(), SendGroupMessageRequest{GroupID: 1, Type: "TEXT", Body: []GroupBody{{Type: "AT", AtUserIDs: tooManyUsers}}})
+			_, e := client.Bot.IM.Message.SendGroupMessage(context.Background(), botim.SendGroupMessageRequest{GroupID: 1, Type: "TEXT", Body: []botim.GroupBody{{Type: "AT", AtUserIDs: tooManyUsers}}})
 			return e
 		},
 		func() error {
-			_, e := client.Bot.IM.Message.ListGroupMessages(context.Background(), ListGroupMessagesRequest{ReceiverID: 1, StartTime: 2, EndTime: 1})
+			_, e := client.Bot.IM.Message.ListGroupMessages(context.Background(), botim.ListGroupMessagesRequest{ReceiverID: 1, StartTime: 2, EndTime: 1})
 			return e
 		},
 		func() error {
-			_, e := client.Bot.IM.Message.GetMessage(context.Background(), GetMessageRequest{FromID: "u", ReceiverID: 1, ReceiverType: 2, MessageID: 1, InnerMessageID: 1})
+			_, e := client.Bot.IM.Message.GetMessage(context.Background(), botim.GetMessageRequest{FromID: "u", ReceiverID: 1, ReceiverType: 2, MessageID: 1, InnerMessageID: 1})
 			return e
 		},
 		func() error {
-			return client.Bot.IM.Message.AddEmoji(context.Background(), EmojiRequest{FromUID: "u", ChatType: 2, BaseMessageID: "1"})
+			return client.Bot.IM.Message.AddEmoji(context.Background(), botim.EmojiRequest{FromUID: "u", ChatType: 2, BaseMessageID: "1"})
 		},
 		func() error {
-			return client.Bot.IM.Message.SendInteractionMessage(context.Background(), InteractionMessageRequest{Header: InteractionHeader{ToType: "group", ToID: 1}, Body: tooManyImages})
+			return client.Bot.IM.Message.SendInteractionMessage(context.Background(), botim.InteractionMessageRequest{Header: botim.InteractionHeader{ToType: "group", ToID: 1}, Body: tooManyImages})
 		},
 		func() error {
 			_, e := client.Bot.IM.Message.CreateStreamingCard(context.Background(), json.RawMessage(`bad`))
@@ -281,17 +283,6 @@ func TestExtendedMessageValidation(t *testing.T) {
 	for _, call := range cases {
 		assertConfigError(t, call())
 	}
-}
-
-func extendedServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/auth/app_access_token" {
-			respondWithToken(w, 3600)
-			return
-		}
-		handler(w, r)
-	}))
 }
 
 func assertContent(t *testing.T, body map[string]any, messageType, want string) {
@@ -314,6 +305,6 @@ func assertFreshRaw(t *testing.T, accessor func() json.RawMessage, stored json.R
 	}
 }
 
-func validEmojiRequest() EmojiRequest {
-	return EmojiRequest{FromUID: "u", ChatType: 2, ChatID: 1, BaseMessageID: "1", MessageID2: "2", ReplyContent: "d101", ReplyDescription: "/received"}
+func validEmojiRequest() botim.EmojiRequest {
+	return botim.EmojiRequest{FromUID: "u", ChatType: 2, ChatID: 1, BaseMessageID: "1", MessageID2: "2", ReplyContent: "d101", ReplyDescription: "/received"}
 }
