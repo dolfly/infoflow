@@ -73,6 +73,8 @@ func TestSurfaceTerminalCasesDoNotRequireCredentials(t *testing.T) {
 		caseID, status, classification string
 	}{
 		{"file.transfer.upload-and-url", "not_applicable", "product_unsupported_surface_absent"},
+		{"file.download.private.get-url", "not_applicable", "product_unsupported_surface_absent"},
+		{"im.bubble-workflow-card.render.group", "not_applicable", "product_unsupported_surface_absent"},
 		{"robot.menu.get", "not_applicable", "product_unsupported_surface_absent"},
 		{"im.group.leave.secondary", "blocked", "automatic_cleanup_invariant_unavailable"},
 		{"websocket.event.receive-and-ack", "blocked", "external_event_trigger_not_configured"},

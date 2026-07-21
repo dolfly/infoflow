@@ -426,7 +426,10 @@ func surfaceTerminalResult(c smokeCase, runID string) (result, bool) {
 	classification := ""
 	status := "not_applicable"
 	switch c.CaseID {
-	case "file.transfer.upload-and-url", "file.transfer.get-url", "message.single.file.send", "robot.menu.get", "robot.menu.update.restore":
+	case "file.transfer.upload-and-url", "file.transfer.get-url",
+		"file.download.private.get-url", "file.download.private.bytes", "file.download.group.get-url", "file.download.group.bytes",
+		"im.bubble-workflow-card.render.group", "im.bubble-workflow-card.revoke-group.cleanup", "im.bubble-workflow-card.render.user", "im.bubble-workflow-card.revoke-user.cleanup",
+		"message.single.file.send", "robot.menu.get", "robot.menu.update.restore":
 		classification = "product_unsupported_surface_absent"
 	case "im.group.leave.secondary":
 		status = "blocked"
