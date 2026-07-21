@@ -4,5 +4,5 @@
   "command": "go run ./scripts/smoke_adapter",
   "supports": ["case_v1"],
   "env_profiles": ["safe_online"],
-  "suite_ids": ["go-java.legacy_calendar_meeting.v1", "user.ugate_calendar_meeting.v1", "robot.safe_online_core.v1", "robot2c.user_message.v1"]
+  "suite_ids": ["file.transfer.full.v1", "im.group.full.v1", "im.message.full.v1", "legacy.calendar_meeting.v1", "message.material.v1", "personal.calendar_meeting.full.v1", "robot.configuration.full.v1", "robot.safe_online_core.v1", "robot2c.personal_message.v1", "user.ugate_calendar_meeting.v1", "webhook.receiver.v1", "websocket.runtime.full.v1"]
 }

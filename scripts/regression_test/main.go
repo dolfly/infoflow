@@ -25,7 +25,7 @@ import (
 )
 
 const modulePath = "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
-const candidateVersion = "v0.0.0-candidate.20260720.1"
+const candidateVersion = "v0.0.0-candidate.20260721"
 
 type plan struct {
 	SchemaVersion  string     `json:"schema_version"`
@@ -51,6 +51,7 @@ type selected struct {
 type binding struct {
 	Status  string `json:"status"`
 	Adapter string `json:"adapter"`
+	Reason  string `json:"reason"`
 }
 
 type manifest struct {
@@ -200,27 +201,34 @@ func validatePlan(p plan, m manifest) error {
 
 var devCommands = map[string][][]string{
 	"event.dispatcher":       {{"go", "test", "./bot/events"}},
-	"im.group.lifecycle":     {{"go", "test", ".", "-run", "Group"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Group"}},
-	"im.message.management":  {{"go", "test", ".", "-run", "Message"}},
-	"im.message.send":        {{"go", "test", ".", "-run", "Send"}},
-	"im.streaming-card":      {{"go", "test", ".", "-run", "Streaming"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Streaming"}},
+	"im.group.lifecycle":     {{"go", "test", "./integration", "-run", "Group"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Group|Disposable"}},
+	"im.message.management":  {{"go", "test", "./integration", "-run", "MessageManagement|MessageRead|Voice"}},
+	"im.message.send":        {{"go", "test", "./integration", "-run", "Send"}},
+	"im.streaming-card":      {{"go", "test", "./integration", "-run", "Streaming"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Streaming"}},
 	"legacy.calendar":        {{"go", "test", "./scripts/smoke_adapter", "-run", "Calendar"}},
 	"legacy.meeting":         {{"go", "test", "./scripts/smoke_adapter", "-run", "Meeting"}},
 	"package.install":        {{"go", "list", "./..."}, {"go", "list", "-m", "-json"}},
-	"user.calendar":          {{"go", "test", ".", "-run", "User.*Calendar"}, {"go", "test", "./scripts/smoke_adapter", "-run", "UserUGateCalendar"}},
-	"user.identity":          {{"go", "test", ".", "-run", "User"}, {"go", "test", "./bot/events", "-run", "Summary"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Identity|Grant|Summary"}},
-	"user.meeting":           {{"go", "test", ".", "-run", "UserMeeting"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Meeting"}},
-	"robot.commands":         {{"go", "test", ".", "-run", "GroupWorkbench"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Menu"}},
-	"robot.menu-callback":    {{"go", "test", ".", "-run", "Callback|Workbench"}, {"go", "test", "./scripts/realtime_smoke", "-run", "Webhook"}},
-	"robot.safe-online-core": {{"go", "test", ".", "-run", "Auth|Envelope|Error"}},
-	"webhook.runtime":        {{"go", "test", "./bot/webhook"}, {"go", "test", ".", "-run", "Webhook"}},
-	"websocket.runtime":      {{"go", "test", "./bot/websocket"}, {"go", "test", ".", "-run", "WebSocket"}},
+	"personal.calendar":      {{"go", "test", "./integration", "-run", "UserCalendar"}, {"go", "test", "./scripts/smoke_adapter", "-run", "UserUGateCalendar"}},
+	"personal.identity":      {{"go", "test", "./integration", "-run", "User|Grant|Summary"}, {"go", "test", "./bot/events", "-run", "Summary"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Identity|Grant|Summary"}},
+	"personal.meeting":       {{"go", "test", "./integration", "-run", "UserMeeting"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Meeting"}},
+	"robot.commands":         {{"go", "test", "./integration", "-run", "Shortcut|GroupWorkbench"}, {"go", "test", "./scripts/smoke_adapter", "-run", "Menu|Shortcut"}},
+	"robot.menu-callback":    {{"go", "test", "./integration", "-run", "Callback|Workbench"}, {"go", "test", "./scripts/realtime_smoke", "-run", "Webhook"}},
+	"robot.safe-online-core": {{"go", "test", ".", "./integration", "-run", "Auth|Envelope|Error|Robot"}},
+	"webhook.runtime":        {{"go", "test", "./bot/webhook"}, {"go", "test", "./integration", "-run", "Webhook"}},
+	"websocket.runtime":      {{"go", "test", "./bot/websocket"}, {"go", "test", "./integration", "-run", "WebSocket"}},
 }
 
 func runDev(root string, p plan, m manifest) ([]checkResult, error) {
 	var results []checkResult
 	for _, item := range p.Selected {
-		if !item.Required || item.Binding.Status != "required" {
+		if !item.Required {
+			continue
+		}
+		if item.Binding.Status == "not_applicable" {
+			results = append(results, notApplicableChecks(item)...)
+			continue
+		}
+		if item.Binding.Status != "required" {
 			continue
 		}
 		started := time.Now()
@@ -230,7 +238,7 @@ func runDev(root string, p plan, m manifest) ([]checkResult, error) {
 		}
 		var failure string
 		for _, args := range commands {
-			if output, err := command(root, args...); err != nil {
+			if output, err := runTrackedCommand(root, args); err != nil {
 				failure = redactFailure(args, output, err)
 				break
 			}
@@ -245,6 +253,36 @@ func runDev(root string, p plan, m manifest) ([]checkResult, error) {
 		}
 	}
 	return results, nil
+}
+
+func runTrackedCommand(root string, args []string) ([]byte, error) {
+	tracked := append([]string(nil), args...)
+	isTest := len(tracked) >= 2 && tracked[0] == "go" && tracked[1] == "test"
+	if isTest {
+		tracked = append(tracked, "-json", "-count=1")
+	}
+	output, err := command(root, tracked...)
+	if err != nil {
+		return output, err
+	}
+	if isTest && countPassedTests(output) == 0 {
+		return output, errors.New("tracked selector matched zero tests")
+	}
+	return output, nil
+}
+
+func countPassedTests(output []byte) int {
+	count := 0
+	for _, line := range bytes.Split(output, []byte{'\n'}) {
+		var event struct {
+			Action string `json:"Action"`
+			Test   string `json:"Test"`
+		}
+		if json.Unmarshal(line, &event) == nil && event.Action == "pass" && event.Test != "" {
+			count++
+		}
+	}
+	return count
 }
 
 func runRelease(root, outArg string, p plan, m manifest) ([]checkResult, any, error) {
@@ -317,7 +355,14 @@ func runRelease(root, outArg string, p plan, m manifest) ([]checkResult, any, er
 	methods, surfaceErr := inspectSurface(temp, installed.Dir, consumerEnv)
 	var checks []checkResult
 	for _, item := range p.Selected {
-		if !item.Required || item.Binding.Status != "required" {
+		if !item.Required {
+			continue
+		}
+		if item.Binding.Status == "not_applicable" {
+			checks = append(checks, notApplicableChecks(item)...)
+			continue
+		}
+		if item.Binding.Status != "required" {
 			continue
 		}
 		for _, check := range item.Checks {
@@ -533,12 +578,36 @@ func sha256Hex(data []byte) string {
 func terminalChecks(p plan, m manifest, status, blocker string, duration int64) []checkResult {
 	var results []checkResult
 	for _, item := range p.Selected {
-		if !item.Required || item.Binding.Status != "required" {
+		if !item.Required {
+			continue
+		}
+		if item.Binding.Status == "not_applicable" {
+			results = append(results, notApplicableChecks(item)...)
+			continue
+		}
+		if item.Binding.Status != "required" {
 			continue
 		}
 		for _, check := range item.Checks {
 			results = append(results, checkResult{CapabilityID: item.ID, AdapterID: item.Binding.Adapter, CheckID: check, Status: status, Selector: m.Adapters[item.Binding.Adapter].Selector, DurationMS: duration, Blocker: blocker})
 		}
+	}
+	return results
+}
+
+func notApplicableChecks(item selected) []checkResult {
+	reason := strings.TrimSpace(item.Binding.Reason)
+	if reason == "" {
+		reason = "resolved plan marks this capability not applicable"
+	}
+	results := make([]checkResult, 0, len(item.Checks))
+	for _, check := range item.Checks {
+		results = append(results, checkResult{
+			CapabilityID: item.ID,
+			CheckID:      check,
+			Status:       "not_applicable",
+			Evidence:     reason,
+		})
 	}
 	return results
 }
@@ -625,7 +694,7 @@ func writeReleaseArtifacts(outArg string, p plan, artifact moduleArtifact, metho
 	capStatus := map[string]string{}
 	for _, check := range checks {
 		if _, ok := capStatus[check.CapabilityID]; !ok {
-			capStatus[check.CapabilityID] = "passed"
+			capStatus[check.CapabilityID] = check.Status
 		}
 		if check.Status == "blocked" {
 			capStatus[check.CapabilityID] = "blocked"
@@ -633,10 +702,12 @@ func writeReleaseArtifacts(outArg string, p plan, artifact moduleArtifact, metho
 	}
 	capabilities := make([]map[string]any, 0, len(p.Selected))
 	for _, item := range p.Selected {
-		if item.Required && item.Binding.Status == "required" {
+		if item.Required && (item.Binding.Status == "required" || item.Binding.Status == "not_applicable") {
 			entry := map[string]any{"id": item.ID, "status": capStatus[item.ID]}
 			if capStatus[item.ID] == "blocked" {
 				entry["reason"] = firstBlocker(checks, item.ID)
+			} else if item.Binding.Status == "not_applicable" {
+				entry["reason"] = item.Binding.Reason
 			}
 			capabilities = append(capabilities, entry)
 		}
@@ -644,7 +715,7 @@ func writeReleaseArtifacts(outArg string, p plan, artifact moduleArtifact, metho
 	coverageMethods := make([]map[string]any, 0, len(methods))
 	for _, method := range methods {
 		capability, reason := capabilityForMethod(method), "runtime acceptance capability blocked or not safely runnable"
-		if isInternalPackage(method.Package) {
+		if isInternalPackage(method.Package) && !strings.Contains(method.Package, "/user/internal/core") {
 			capability, reason = "package.install", "go_internal_package_public_member: exported member is under an internal package path"
 		}
 		coverageMethods = append(coverageMethods, map[string]any{"id": method.ID, "capability_id": capability, "status": "blocked", "reason": reason})
@@ -678,6 +749,14 @@ func isInternalPackage(importPath string) bool {
 
 func capabilityForMethod(method publicMethod) string {
 	switch {
+	case strings.Contains(method.Package, "/user/internal/core") && strings.Contains(method.ID, "UserCalendarService"):
+		return "personal.calendar"
+	case strings.Contains(method.Package, "/user/internal/core") && strings.Contains(method.ID, "UserMeetingService"):
+		return "personal.meeting"
+	case strings.Contains(method.Package, "/user/internal/core") && (strings.Contains(method.ID, "UserAuthService") || strings.Contains(method.ID, "Summary") || strings.Contains(method.ID, "Grant") || strings.Contains(method.ID, "LatestContacts")):
+		return "personal.identity"
+	case strings.Contains(method.Package, "/user/internal/core") && strings.Contains(method.ID, "UserMessageService"):
+		return "im.message.send"
 	case strings.Contains(method.Package, "/bot/events"):
 		return "event.dispatcher"
 	case strings.Contains(method.Package, "/bot/webhook"):
@@ -685,11 +764,11 @@ func capabilityForMethod(method publicMethod) string {
 	case strings.Contains(method.Package, "/bot/websocket"):
 		return "websocket.runtime"
 	case strings.Contains(method.ID, "UserCalendar"):
-		return "user.calendar"
+		return "personal.calendar"
 	case strings.Contains(method.ID, "UserMeeting"):
-		return "user.meeting"
+		return "personal.meeting"
 	case strings.Contains(method.ID, "UserAuth") || strings.Contains(method.ID, "Summary") || strings.Contains(method.ID, "Grant"):
-		return "user.identity"
+		return "personal.identity"
 	case strings.Contains(method.ID, "Streaming") || strings.Contains(method.ID, "VoiceInteraction"):
 		return "im.streaming-card"
 	case strings.Contains(method.ID, "GroupService"):

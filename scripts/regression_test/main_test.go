@@ -35,6 +35,38 @@ func TestValidatePlanRejectsUnknownAdapterAndCheck(t *testing.T) {
 	}
 }
 
+func TestCountPassedTestsRejectsSilentZeroMatch(t *testing.T) {
+	zero := []byte(`{"Action":"pass","Package":"example.test"}` + "\n")
+	if got := countPassedTests(zero); got != 0 {
+		t.Fatalf("zero-match count = %d", got)
+	}
+	matched := append(zero, []byte(`{"Action":"pass","Package":"example.test","Test":"TestOwned"}`+"\n")...)
+	if got := countPassedTests(matched); got != 1 {
+		t.Fatalf("matched count = %d", got)
+	}
+}
+
+func TestNotApplicableBindingProducesTerminalChecks(t *testing.T) {
+	item := selected{
+		ID:       "file.transfer",
+		Required: true,
+		Binding: binding{
+			Status: "not_applicable",
+			Reason: "public surface absent",
+		},
+		Checks: []string{"upload", "get_url"},
+	}
+	checks := notApplicableChecks(item)
+	if len(checks) != 2 {
+		t.Fatalf("checks = %d, want 2", len(checks))
+	}
+	for _, check := range checks {
+		if check.Status != "not_applicable" || check.Evidence != item.Binding.Reason || check.AdapterID != "" {
+			t.Fatalf("unexpected terminal check: %#v", check)
+		}
+	}
+}
+
 func TestWriteReleaseArtifactsRepresentsUnavailableSurfaceAsEmptyArray(t *testing.T) {
 	dir := t.TempDir()
 	p := plan{Target: planTarget{Version: "0.0.0-candidate"}, Selected: []selected{{ID: "package.install", Required: true, Binding: binding{Status: "required", Adapter: "package.install"}, Checks: []string{"clean_install"}}}}
@@ -214,7 +246,7 @@ func TestCapabilityForMethodUsesPublicPackageAndReceiver(t *testing.T) {
 		want   string
 	}{
 		{publicMethod{Package: modulePath + "/bot/events", ID: modulePath + "/bot/events.Dispatcher.Dispatch"}, "event.dispatcher"},
-		{publicMethod{Package: modulePath, ID: modulePath + ".UserCalendarService.List"}, "user.calendar"},
+		{publicMethod{Package: modulePath + "/user/internal/core", ID: modulePath + "/user/internal/core.UserCalendarService.List"}, "personal.calendar"},
 		{publicMethod{Package: modulePath, ID: modulePath + ".MessageService.SendToUser"}, "im.message.send"},
 	}
 	for _, test := range tests {

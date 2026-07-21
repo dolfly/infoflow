@@ -116,6 +116,9 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	}
 	// A missing public facade is a product surface fact, not a credential or
 	// resource problem. Report it before attempting to resolve live inputs.
+	if terminal, ok := surfaceTerminalResult(c, getenv("INFOFLOW_SMOKE_RUN_ID")); ok {
+		return write(output, terminal)
+	}
 	env, err := readEnvironment(getenv)
 	if err != nil {
 		return write(output, baseResult(c, getenv("INFOFLOW_SMOKE_RUN_ID"), "blocked", cleanupFor(c.CaseID), "missing_input"))
@@ -127,6 +130,15 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 
 	r := baseResult(c, env.runID, "blocked", cleanupFor(c.CaseID), "unsupported_case")
 	switch c.CaseID {
+	case "auth.token.issue":
+		// GetInfo is the smallest read-only proof that the SDK obtained and used
+		// an access token through its public facade.
+		_, callErr := client.Bot.Robot.GetInfo(ctx)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_auth_token_issue", classify(callErr))
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_auth_token_issue", "issued_and_used_by_authenticated_read")
+		}
 	case "robot2c.user_message.ugate_direct_workflow":
 		r.Status, r.CleanupStatus, r.Evidence = runUgateDirectUserWorkflow(ctx, env, now, sleep)
 	case "robot2c.user_message.workflow":
@@ -260,7 +272,12 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 			break
 		}
 		r = runDisposableGroup(ctx, client, env, c, now, sleep)
-	case "robot.group.lifecycle.full":
+	case "robot.group.lifecycle.full",
+		"im.group.create", "im.group.info.get", "im.group.members.list", "im.group.profile.rename",
+		"im.group.bulletin.update", "im.group.members.add", "im.group.member.remark.update",
+		"im.group.managers.set", "im.group.auth.enable", "im.group.auth.disable",
+		"im.group.menu-visibility.set", "im.group.sidebar.replace", "im.group.tab.create",
+		"im.group.members.remove", "im.group.disband.cleanup":
 		if env.groupOwner == "" {
 			r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_input")
 			break
@@ -362,7 +379,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		} else {
 			r.Status, r.Evidence = "passed", map[string]any{"method": "sdk_public_transcribe_voice_message", "code": out.Code, "content_present": out.Content != ""}
 		}
-	case "ws.endpoint.allocate":
+	case "ws.endpoint.allocate", "websocket.endpoint.allocate", "websocket.session.connect", "websocket.session.disconnect.cleanup":
 		// Connecting exercises the public allocator. AutoRegister is explicitly
 		// disabled so this read-style endpoint proof cannot change callback mode.
 		disabled := false
@@ -379,7 +396,10 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		} else {
 			r.Status, r.Evidence = "passed", evidence("sdk_public_websocket_session", "endpoint_connected_and_disconnected")
 		}
-	case "user.ugate_calendar_meeting.v1", "user.calendar.create_event", "user.calendar.get_event", "user.calendar.update_event", "user.calendar.delete_event", "user.calendar.free_busy", "user.calendar.query_schedule", "user.calendar.query_my_meeting_detail", "user.meeting.list", "user.meeting.fetch_asr", "user.meeting.fetch_aigc", "user.meeting.fetch_link", "user.meeting.call":
+	case "user.ugate.calendar-meeting.v1", "user.ugate_calendar_meeting.v1",
+		"user.calendar.create_event", "user.calendar.get_event", "user.calendar.update_event", "user.calendar.delete_event", "user.calendar.free_busy", "user.calendar.query_schedule", "user.calendar.query_my_meeting_detail", "user.meeting.list", "user.meeting.fetch_asr", "user.meeting.fetch_aigc", "user.meeting.fetch_link", "user.meeting.call",
+		"personal.calendar.event.create", "personal.calendar.event.get", "personal.calendar.event.update", "personal.calendar.free-busy", "personal.calendar.schedule.list", "personal.calendar.meeting-detail.get", "personal.calendar.event.delete.cleanup",
+		"personal.meeting.list", "personal.meeting.call", "personal.meeting.fetch-link", "personal.meeting.fetch-asr", "personal.meeting.fetch-aigc":
 		r = runUserUGateCalendarMeeting(ctx, client, env, c, now)
 	default:
 		// This is an implemented public surface but needs restore-safe callback
@@ -397,6 +417,33 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	r.Evidence["request_interval_seconds"] = env.interval.Seconds()
 	r.Evidence["request_interval_enforced"] = true
 	return write(output, r)
+}
+
+// surfaceTerminalResult closes cases whose route is absent from the final Go
+// SDK or whose live execution would violate the automatic-cleanup contract.
+// Product facts are resolved before credential discovery.
+func surfaceTerminalResult(c smokeCase, runID string) (result, bool) {
+	classification := ""
+	status := "not_applicable"
+	switch c.CaseID {
+	case "file.transfer.upload-and-url", "file.transfer.get-url", "message.single.file.send", "robot.menu.get", "robot.menu.update.restore":
+		classification = "product_unsupported_surface_absent"
+	case "im.group.leave.secondary":
+		status = "blocked"
+		classification = "automatic_cleanup_invariant_unavailable"
+	case "websocket.event.receive-and-ack":
+		status = "blocked"
+		classification = "external_event_trigger_not_configured"
+	case "websocket.session.reconnect":
+		status = "blocked"
+		classification = "controlled_live_disconnect_trigger_not_configured"
+	default:
+		return result{}, false
+	}
+	r := baseResult(c, runID, status, "not_required", classification)
+	r.Evidence["surface_checked"] = true
+	r.Evidence["credentials_inspected"] = false
+	return r, true
 }
 
 func runUgateDirectUserWorkflow(ctx context.Context, env environment, now func() time.Time, sleep func(time.Duration)) (string, string, map[string]any) {

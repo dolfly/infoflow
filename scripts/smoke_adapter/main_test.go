@@ -68,6 +68,39 @@ func TestUserCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
 	}
 }
 
+func TestSurfaceTerminalCasesDoNotRequireCredentials(t *testing.T) {
+	tests := []struct {
+		caseID, status, classification string
+	}{
+		{"file.transfer.upload-and-url", "not_applicable", "product_unsupported_surface_absent"},
+		{"robot.menu.get", "not_applicable", "product_unsupported_surface_absent"},
+		{"im.group.leave.secondary", "blocked", "automatic_cleanup_invariant_unavailable"},
+		{"websocket.event.receive-and-ack", "blocked", "external_event_trigger_not_configured"},
+	}
+	for _, test := range tests {
+		t.Run(test.caseID, func(t *testing.T) {
+			input := strings.NewReader(`{"case_id":"` + test.caseID + `","route_id":"route"}`)
+			var output bytes.Buffer
+			getenv := func(key string) string {
+				if key == "INFOFLOW_RUN_SAFE_ONLINE_SMOKE" {
+					return "1"
+				}
+				return ""
+			}
+			if err := run(context.Background(), input, &output, getenv, time.Now, func(time.Duration) {}); err != nil {
+				t.Fatal(err)
+			}
+			var got result
+			if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != test.status || got.Evidence["classification"] != test.classification || got.Evidence["credentials_inspected"] != false {
+				t.Fatalf("unexpected result: %#v", got)
+			}
+		})
+	}
+}
+
 func TestUserGrantClosedIsBlockedWithoutRawLeak(t *testing.T) {
 	if !userGrantClosed(userim.NewRawResult(json.RawMessage(`{"status":"closed"}`), json.RawMessage(`{"data":{"status":"closed"}}`))) {
 		t.Fatal("closed grant was not recognized")
