@@ -434,6 +434,10 @@ func surfaceTerminalResult(c smokeCase, runID string) (result, bool) {
 	case "im.group.leave.secondary":
 		status = "blocked"
 		classification = "automatic_cleanup_invariant_unavailable"
+	case "legacy.calendar.free_busy", "legacy.calendar.create_event", "legacy.calendar.get_event", "legacy.calendar.update_event", "legacy.calendar.delete_event.cleanup",
+		"legacy.meeting.call", "legacy.meeting.batch_invite", "legacy.meeting.fetch_asr", "legacy.meeting.fetch_aigc", "legacy.meeting.fetch_link", "legacy.meeting.join_group":
+		status = "blocked"
+		classification = "missing_public_sdk_surface"
 	case "websocket.event.receive-and-ack":
 		status = "blocked"
 		classification = "external_event_trigger_not_configured"
