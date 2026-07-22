@@ -68,8 +68,12 @@ type environment struct {
 	userID                      string
 	groupOwner                  string
 	safeMember                  string
+	managerEmail                string
 	menuMainKey                 string
 	agentID                     int64
+	secondaryAppKey             string
+	secondaryAppSecret          string
+	secondaryAgentID            int64
 	groupID                     int64
 	historyGroup                int64
 	runID                       string
@@ -290,6 +294,19 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		}
 		if c.CaseID == "robot.group.lifecycle.full" {
 			r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
+		} else if c.CaseID == "im.group.managers.set" {
+			r = runManagerSetProbe(ctx, client, env, c, now, sleep)
+		} else if c.CaseID == "im.group.leave.secondary" {
+			if env.secondaryAppKey == "" || env.secondaryAppSecret == "" || env.secondaryAgentID <= 0 || env.secondaryAgentID == env.agentID {
+				r.Evidence = evidence("sdk_public_im_group_leave_secondary", "missing_distinct_secondary_robot_identity")
+				break
+			}
+			secondary, clientErr := infoflow.NewClient(infoflow.Config{AppKey: env.secondaryAppKey, AppSecret: env.secondaryAppSecret, HTTPClient: throttledHTTPClient(env.interval)})
+			if clientErr != nil {
+				r.Status, r.Evidence = "failed", evidence("sdk_public_im_group_leave_secondary", "secondary_client_construction_failed")
+				break
+			}
+			r = runSecondaryLeaveProbe(ctx, client, secondary, env, c, now, sleep)
 		} else {
 			r = runIsolatedGroupCase(ctx, client, env, c, now, sleep)
 		}
@@ -1187,11 +1204,24 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	if env.safeMember == "" {
 		env.safeMember = defaultSafeMember
 	}
+	env.managerEmail = emailValue(getenv("INFOFLOW_SMOKE_MANAGER_EMAIL"))
 	env.menuMainKey = strings.TrimSpace(getenv("INFOFLOW_SMOKE_MENU_MAIN_KEY"))
 	if env.menuMainKey == "" {
 		env.menuMainKey = defaultMenuMainKey
 	}
 	env.agentID = agentID(getenv)
+	env.secondaryAppKey = strings.TrimSpace(getenv("INFOFLOW_SECONDARY_APP_KEY"))
+	if env.secondaryAppKey == "" {
+		env.secondaryAppKey = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SECONDARY_APP_KEY"))
+	}
+	env.secondaryAppSecret = strings.TrimSpace(getenv("INFOFLOW_SECONDARY_APP_SECRET"))
+	if env.secondaryAppSecret == "" {
+		env.secondaryAppSecret = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SECONDARY_APP_SECRET"))
+	}
+	env.secondaryAgentID = positiveID(getenv("INFOFLOW_SECONDARY_AGENT_ID"))
+	if env.secondaryAgentID == 0 {
+		env.secondaryAgentID = positiveID(getenv("INFOFLOW_SMOKE_SECONDARY_AGENT_ID"))
+	}
 	seconds := strings.TrimSpace(getenv("INFOFLOW_SMOKE_REQUEST_INTERVAL_SECONDS"))
 	if seconds == "" {
 		seconds = "0.8"
@@ -2947,6 +2977,312 @@ func menuAndUserManagerEvidence(states map[string]string, diagnostics map[string
 	return evidence
 }
 
+func findJSONArray(raw json.RawMessage, keys ...string) ([]any, bool) {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return nil, false
+	}
+	wanted := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		wanted[key] = struct{}{}
+	}
+	var visit func(any) ([]any, bool)
+	visit = func(value any) ([]any, bool) {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if _, ok := wanted[key]; ok {
+					array, ok := child.([]any)
+					if ok {
+						return array, true
+					}
+				}
+			}
+			for _, child := range typed {
+				if array, ok := visit(child); ok {
+					return array, true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if array, ok := visit(child); ok {
+					return array, true
+				}
+			}
+		}
+		return nil, false
+	}
+	return visit(root)
+}
+
+func sameEmailIdentity(candidate, expected string) bool {
+	prefix := func(value string) string {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if at := strings.IndexByte(value, '@'); at >= 0 {
+			value = value[:at]
+		}
+		return value
+	}
+	return prefix(candidate) != "" && prefix(candidate) == prefix(expected)
+}
+
+func rawMembersContainEmail(raw json.RawMessage, expected string) bool {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch typed := value.(type) {
+		case map[string]any:
+			for _, key := range []string{"email", "userId", "userEmail"} {
+				if candidate, ok := typed[key].(string); ok && sameEmailIdentity(candidate, expected) {
+					return true
+				}
+			}
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
+func rawMembersContainAgent(raw json.RawMessage, expected int64) bool {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch typed := value.(type) {
+		case map[string]any:
+			for _, key := range []string{"agentId", "agentID"} {
+				switch candidate := typed[key].(type) {
+				case float64:
+					if int64(candidate) == expected {
+						return true
+					}
+				case string:
+					if parsed, err := strconv.ParseInt(candidate, 10, 64); err == nil && parsed == expected {
+						return true
+					}
+				}
+			}
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
+func waitForGroupReady(ctx context.Context, client *infoflow.Client, groupID int64, interval time.Duration, sleep func(time.Duration)) (int, error) {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		sleep(interval)
+		_, err = client.Bot.IM.Group.GetInfo(ctx, botim.GroupIDRequest{GroupID: groupID})
+		if err == nil {
+			return attempt, nil
+		}
+	}
+	return 3, err
+}
+
+func finalDisband(client *infoflow.Client, groupID int64, owner string, interval time.Duration, sleep func(time.Duration)) (int, error) {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		sleep(interval)
+		_, err = client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: groupID, GroupOwner: owner})
+		if err == nil {
+			return attempt, nil
+		}
+	}
+	return 3, err
+}
+
+func mergeEvidence(base, update map[string]any) map[string]any {
+	merged := make(map[string]any, len(base)+len(update))
+	for key, value := range base {
+		merged[key] = value
+	}
+	for key, value := range update {
+		merged[key] = value
+	}
+	return merged
+}
+
+func runManagerSetProbe(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_manager_email")
+	if env.managerEmail == "" || sameEmailIdentity(env.managerEmail, env.groupOwner) {
+		return r
+	}
+	created, err := client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+		GroupName: safeMessage("manager-set-probe", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+		return r
+	}
+	r.CleanupStatus = "pending_final_disband"
+	r.Evidence = evidence("sdk_public_im_group_managers_set", "probe_in_progress")
+	defer func() {
+		attempts, cleanupErr := finalDisband(client, created.GroupID, env.groupOwner, env.interval, sleep)
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_final_disband", cleanupErr)
+		} else {
+			r.CleanupStatus = "completed"
+			r.Evidence["final_disband_verified"] = true
+		}
+		r.Evidence["disband_attempt_count"] = attempts
+		r.Evidence["disposable_group_id_persisted"] = false
+	}()
+	fail := func(method, phase string, callErr error) result {
+		r.Status, r.Evidence = "failed", mergeEvidence(r.Evidence, failureEvidence(method, callErr))
+		r.Evidence["operation_phase"] = phase
+		r.Evidence["classification"] = phase + "_platform_failure"
+		return r
+	}
+	readinessAttempts, err := waitForGroupReady(ctx, client, created.GroupID, env.interval, sleep)
+	if err != nil {
+		return fail("sdk_public_group_get_info", "readiness", err)
+	}
+	r.Evidence["readiness_attempts"] = readinessAttempts
+	sleep(env.interval)
+	added, err := client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.managerEmail})
+	if err != nil {
+		return fail("sdk_public_group_add_members", "setup_add_member", err)
+	}
+	failedMembers, observed := findJSONArray(added.RawJSON(), "failMembers", "failList")
+	r.Evidence["failed_member_count_observed"] = observed
+	if !observed || len(failedMembers) != 0 {
+		r.Status = "failed"
+		r.Evidence["operation_phase"] = "setup_add_member"
+		r.Evidence["classification"] = "member_add_fail_list_not_zero_or_unobserved"
+		if observed {
+			r.Evidence["failed_member_count"] = len(failedMembers)
+		}
+		return r
+	}
+	r.Evidence["failed_member_count"] = 0
+	sleep(env.interval)
+	members, err := client.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+	if err != nil {
+		return fail("sdk_public_group_member_list", "setup_verify_membership", err)
+	}
+	membershipVerified := rawMembersContainEmail(members.RawJSON(), env.managerEmail)
+	r.Evidence["membership_verified"] = membershipVerified
+	if !membershipVerified {
+		r.Status = "failed"
+		r.Evidence["operation_phase"] = "setup_verify_membership"
+		r.Evidence["classification"] = "membership_precondition_failed"
+		return r
+	}
+	r.Evidence["manager_email_semantic"] = "full_corporate_email"
+	r.Evidence["robot_agent_ids_semantic"] = "explicit_empty"
+	r.Evidence["target_request_preconditions_verified"] = true
+	sleep(env.interval)
+	_, err = client.Bot.IM.Group.SetManagers(ctx, botim.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.managerEmail}, RobotAgentIDs: []int64{}})
+	if err != nil {
+		return fail("sdk_public_im_group_managers_set", "target", err)
+	}
+	r.Status = "passed"
+	r.Evidence["operation_phase"] = "completed"
+	r.Evidence["manager_updated"] = true
+	return r
+}
+
+func runSecondaryLeaveProbe(ctx context.Context, primary, secondary *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_distinct_secondary_robot_identity")
+	if secondary == nil || env.secondaryAgentID <= 0 || env.secondaryAgentID == env.agentID {
+		return r
+	}
+	created, err := primary.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+		GroupName: safeMessage("secondary-leave-probe", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, RobotList: []int64{env.secondaryAgentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+		return r
+	}
+	r.CleanupStatus = "pending_primary_final_disband"
+	r.Evidence = evidence("sdk_public_im_group_leave_secondary", "probe_in_progress")
+	defer func() {
+		attempts, cleanupErr := finalDisband(primary, created.GroupID, env.groupOwner, env.interval, sleep)
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_primary_group_final_disband", cleanupErr)
+		} else {
+			r.CleanupStatus = "completed"
+			r.Evidence["primary_final_disband_verified"] = true
+		}
+		r.Evidence["disband_attempt_count"] = attempts
+		r.Evidence["disposable_group_id_persisted"] = false
+	}()
+	fail := func(method, phase string, callErr error) result {
+		r.Status, r.Evidence = "failed", mergeEvidence(r.Evidence, failureEvidence(method, callErr))
+		r.Evidence["operation_phase"] = phase
+		r.Evidence["classification"] = phase + "_platform_failure"
+		return r
+	}
+	for _, failedID := range created.FailRobotIDs {
+		if failedID == env.secondaryAgentID {
+			r.Status = "failed"
+			r.Evidence["operation_phase"] = "create_secondary_membership"
+			r.Evidence["classification"] = "secondary_robot_admission_rejected"
+			return r
+		}
+	}
+	r.Evidence["secondary_admission_verified"] = true
+	readinessAttempts, err := waitForGroupReady(ctx, primary, created.GroupID, env.interval, sleep)
+	if err != nil {
+		return fail("sdk_public_primary_group_get_info", "readiness", err)
+	}
+	r.Evidence["readiness_attempts"] = readinessAttempts
+	sleep(env.interval)
+	members, err := primary.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+	if err != nil {
+		return fail("sdk_public_primary_group_member_list", "verify_secondary_membership", err)
+	}
+	secondaryPresent := rawMembersContainAgent(members.RawJSON(), env.secondaryAgentID)
+	r.Evidence["secondary_membership_verified"] = secondaryPresent
+	if !secondaryPresent {
+		r.Status = "failed"
+		r.Evidence["operation_phase"] = "verify_secondary_membership"
+		r.Evidence["classification"] = "secondary_membership_precondition_failed"
+		return r
+	}
+	r.Evidence["secondary_client_distinct"] = true
+	r.Evidence["target_request_preconditions_verified"] = true
+	sleep(env.interval)
+	_, err = secondary.Bot.IM.Group.Quit(ctx, botim.GroupIDRequest{GroupID: created.GroupID})
+	if err != nil {
+		return fail("sdk_public_secondary_group_quit", "target", err)
+	}
+	r.Status = "passed"
+	r.Evidence["operation_phase"] = "completed"
+	r.Evidence["secondary_robot_quit"] = true
+	return r
+}
+
 // runIsolatedGroupCase gives every shared manifest case its own disposable
 // group lease. It invokes only the setup required by that case and always
 // attempts a final disband while the group remains reachable by the robot.
@@ -3799,6 +4135,10 @@ func createDiagnosticEvidence(err error) map[string]any {
 			result["platform_errcode"] = business.Code
 		}
 		result["platform_errmsg"] = sanitizeDiagnosticMessage(business.Message)
+		// Some legacy envelopes put the only useful diagnostic in root msg or
+		// errmsg while the SDK's normalized BusinessError message is empty.
+		// Reuse the same redacting parser without persisting the raw response.
+		mergePlatformEnvelope(result, business.RawJSON())
 		mergeRequestCorrelation(result, business.RawJSON())
 		return result
 	}

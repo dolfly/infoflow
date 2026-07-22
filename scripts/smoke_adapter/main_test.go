@@ -1538,6 +1538,135 @@ func TestIsolatedManagersSetUsesPublicSDKRequestShape(t *testing.T) {
 	}
 }
 
+func TestManagerSetProbeVerifiesAddAndMembershipBeforeTarget(t *testing.T) {
+	var routes []string
+	var sleeps []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":201}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+		case "/api/v1/robot/group/addMembers":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["memberList"] != "manager@example.invalid" {
+				t.Fatalf("add body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"failMembers":[]}}}`)
+		case "/api/v1/robot/group/memberList":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"userInfoList":[{"userId":"manager","email":"manager@example.invalid"}]}}}`)
+		case "/api/v1/im/group/managers/set":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			want := map[string]any{"groupId": float64(201), "userEmails": []any{"manager@example.invalid"}, "robotAgentIds": []any{}}
+			if !reflect.DeepEqual(body, want) {
+				t.Fatalf("manager body=%#v want=%#v", body, want)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"bizCode":200,"bizData":{"failCount":0}}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "primary", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runManagerSetProbe(context.Background(), client, environment{groupOwner: "owner@example.invalid", managerEmail: "manager@example.invalid", runID: "run", interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.group.managers.set", RouteID: "POST_im_group_managers_set"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["membership_verified"] != true || r.Evidence["failed_member_count"] != 0 || r.Evidence["manager_updated"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	wantRoutes := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/addMembers,/api/v1/robot/group/memberList,/api/v1/im/group/managers/set,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != wantRoutes {
+		t.Fatalf("routes=%v", routes)
+	}
+	if len(sleeps) != 5 {
+		t.Fatalf("sleep count=%d", len(sleeps))
+	}
+	for _, delay := range sleeps {
+		if delay < 800*time.Millisecond {
+			t.Fatalf("interval=%s", delay)
+		}
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "201") || strings.Contains(got, "example.invalid") {
+		t.Fatalf("evidence leaked fixture identifier: %s", got)
+	}
+}
+
+func TestSecondaryLeaveProbeUsesSecondaryClientAndPrimaryCleanup(t *testing.T) {
+	var routes []string
+	var tokenAppKeys []string
+	var sleeps []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if appKey, ok := body["app_key"].(string); ok {
+				tokenAppKeys = append(tokenAppKeys, appKey)
+			} else if appKey, ok := body["appKey"].(string); ok {
+				tokenAppKeys = append(tokenAppKeys, appKey)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reflect.DeepEqual(body["robotList"], []any{float64(2)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","groupid":202,"failRobotIds":[]}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+		case "/api/v1/robot/group/memberList":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"agentInfoList":[{"agentId":2}]}}}`)
+		case "/api/v1/im/group/quit":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	primary, err := infoflow.NewClient(infoflow.Config{AppKey: "primary", AppSecret: "primary-secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondary, err := infoflow.NewClient(infoflow.Config{AppKey: "secondary", AppSecret: "secondary-secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runSecondaryLeaveProbe(context.Background(), primary, secondary, environment{groupOwner: "owner@example.invalid", agentID: 1, secondaryAgentID: 2, runID: "run", interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.group.leave.secondary", RouteID: "POST_im_group_quit"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["secondary_membership_verified"] != true || r.Evidence["secondary_robot_quit"] != true || r.Evidence["primary_final_disband_verified"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	wantRoutes := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/memberList,/api/v1/auth/app_access_token,/api/v1/im/group/quit,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != wantRoutes {
+		t.Fatalf("routes=%v", routes)
+	}
+	if !reflect.DeepEqual(tokenAppKeys, []string{"primary", "secondary"}) {
+		t.Fatalf("token clients=%v", tokenAppKeys)
+	}
+	if len(sleeps) != 4 {
+		t.Fatalf("sleep count=%d", len(sleeps))
+	}
+	for _, delay := range sleeps {
+		if delay < 800*time.Millisecond {
+			t.Fatalf("interval=%s", delay)
+		}
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "202") || strings.Contains(got, "example.invalid") || strings.Contains(got, "secondary-secret") {
+		t.Fatalf("evidence leaked fixture identifier: %s", got)
+	}
+}
+
 func TestIsolatedLeavePreflightsWithoutCreatingGroup(t *testing.T) {
 	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret"})
 	if err != nil {
