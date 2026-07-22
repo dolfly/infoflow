@@ -203,7 +203,7 @@ func TestConfigScopesObservabilityToRealtime(t *testing.T) {
 		"TokenRefreshSkew",
 		"HTTPClient",
 		"Realtime",
-		"Personal",
+		"User",
 	}
 	typeOfConfig := reflect.TypeOf(Config{})
 	if typeOfConfig.NumField() != len(wantFields) {
@@ -231,14 +231,23 @@ func TestLocalInputValidationMakesNoRequest(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"blank user", func() error { _, err := client.IM.Message.SendToUser(context.Background(), " ", "hello"); return err }},
-		{"blank user text", func() error {
-			_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "\n\t")
+		{"blank user", func() error {
+			_, err := client.Bot.IM.Message.SendToUser(context.Background(), " ", "hello")
 			return err
 		}},
-		{"zero group", func() error { _, err := client.IM.Message.SendToGroup(context.Background(), 0, "hello"); return err }},
-		{"negative group", func() error { _, err := client.IM.Message.SendToGroup(context.Background(), -1, "hello"); return err }},
-		{"blank group text", func() error { _, err := client.IM.Message.SendToGroup(context.Background(), 1, " "); return err }},
+		{"blank user text", func() error {
+			_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "\n\t")
+			return err
+		}},
+		{"zero group", func() error {
+			_, err := client.Bot.IM.Message.SendToGroup(context.Background(), 0, "hello")
+			return err
+		}},
+		{"negative group", func() error {
+			_, err := client.Bot.IM.Message.SendToGroup(context.Background(), -1, "hello")
+			return err
+		}},
+		{"blank group text", func() error { _, err := client.Bot.IM.Message.SendToGroup(context.Background(), 1, " "); return err }},
 	}
 
 	for _, tt := range tests {
@@ -296,7 +305,7 @@ func TestSendToUserExactAuthPayloadAndRawCopy(t *testing.T) {
 	defer server.Close()
 
 	client := newFixtureClient(t, server, time.Now)
-	result, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!")
+	result, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!")
 	if err != nil {
 		t.Fatalf("SendToUser() error = %v", err)
 	}
@@ -331,7 +340,7 @@ func TestSendToUserAllowsMissingInvalidUser(t *testing.T) {
 	defer server.Close()
 
 	client := newFixtureClient(t, server, time.Now)
-	result, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!")
+	result, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!")
 	if err != nil {
 		t.Fatalf("SendToUser() error = %v", err)
 	}
@@ -363,7 +372,7 @@ func TestSendToUserStillRequiresMessageKey(t *testing.T) {
 	defer server.Close()
 
 	client := newFixtureClient(t, server, time.Now)
-	_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!")
+	_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!")
 	var target *MalformedResponseError
 	if !errors.As(err, &target) {
 		t.Fatalf("error = %T %v, want *MalformedResponseError", err, err)
@@ -406,7 +415,7 @@ func TestSendToGroupExactPayloadAndTypedResult(t *testing.T) {
 	defer server.Close()
 
 	client := newFixtureClient(t, server, func() time.Time { return fixed })
-	result, err := client.IM.Message.SendToGroup(context.Background(), 1671623, "Hello, Group!")
+	result, err := client.Bot.IM.Message.SendToGroup(context.Background(), 1671623, "Hello, Group!")
 	if err != nil {
 		t.Fatalf("SendToGroup() error = %v", err)
 	}
@@ -444,7 +453,7 @@ func TestTokenCacheReuseAndEarlyRefreshBoundary(t *testing.T) {
 	client := newFixtureClient(t, server, clock.Now)
 	for i, advance := range []time.Duration{0, 59 * time.Second, time.Second} {
 		clock.Advance(advance)
-		if _, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello"); err != nil {
+		if _, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello"); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
@@ -484,7 +493,7 @@ func TestConcurrentFirstUseAcquiresOneToken(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
+			_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
 			errCh <- err
 		}()
 	}
@@ -536,7 +545,7 @@ func TestGroupClientMessageIDsAreStrictlyIncreasingWithFixedClockAndConcurrency(
 
 	client := newFixtureClient(t, server, func() time.Time { return fixed })
 	for range 2 {
-		if _, err := client.IM.Message.SendToGroup(context.Background(), 1671623, "hello"); err != nil {
+		if _, err := client.Bot.IM.Message.SendToGroup(context.Background(), 1671623, "hello"); err != nil {
 			t.Fatalf("sequential group send: %v", err)
 		}
 	}
@@ -550,7 +559,7 @@ func TestGroupClientMessageIDsAreStrictlyIncreasingWithFixedClockAndConcurrency(
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := client.IM.Message.SendToGroup(context.Background(), 1671623, "hello")
+			_, err := client.Bot.IM.Message.SendToGroup(context.Background(), 1671623, "hello")
 			errCh <- err
 		}()
 	}
@@ -594,7 +603,7 @@ func TestTypedErrorMappingAndNoRetry(t *testing.T) {
 		}))
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
 		var target *AuthError
 		if !errors.As(err, &target) || target.Code != "auth.invalidAppSecret" {
 			t.Fatalf("error = %T %v", err, err)
@@ -617,7 +626,7 @@ func TestTypedErrorMappingAndNoRetry(t *testing.T) {
 		}))
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToGroup(context.Background(), 1671623, "hello")
+		_, err := client.Bot.IM.Message.SendToGroup(context.Background(), 1671623, "hello")
 		var target *BusinessError
 		if !errors.As(err, &target) || target.Code != "40044" || target.Message != "robot not in group" {
 			t.Fatalf("error = %T %#v", err, err)
@@ -639,7 +648,7 @@ func TestTypedErrorMappingAndNoRetry(t *testing.T) {
 		}))
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
 		var target *BusinessError
 		if !errors.As(err, &target) || target.Code != "message.denied" || target.Message != "denied" {
 			t.Fatalf("error = %T %#v", err, err)
@@ -658,7 +667,7 @@ func TestTypedErrorMappingAndNoRetry(t *testing.T) {
 		}))
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
 		var target *HTTPError
 		if !errors.As(err, &target) || target.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("error = %T %#v", err, err)
@@ -683,7 +692,7 @@ func TestTypedErrorMappingAndNoRetry(t *testing.T) {
 		}))
 		defer server.Close()
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
 		var target *MalformedResponseError
 		if !errors.As(err, &target) {
 			t.Fatalf("error = %T %v", err, err)
@@ -721,7 +730,7 @@ func TestTypedErrorStringsExcludeCredentialsAuthorizationAndMessageContent(t *te
 		if err != nil {
 			t.Fatalf("NewClient() error = %v", err)
 		}
-		_, err = client.IM.Message.SendToGroup(context.Background(), 0, groupMessage)
+		_, err = client.Bot.IM.Message.SendToGroup(context.Background(), 0, groupMessage)
 		var target *ConfigError
 		if !errors.As(err, &target) {
 			t.Fatalf("error = %T %v, want *ConfigError", err, err)
@@ -742,7 +751,7 @@ func TestTypedErrorStringsExcludeCredentialsAuthorizationAndMessageContent(t *te
 		defer server.Close()
 
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", userMessage)
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", userMessage)
 		var target *AuthError
 		if !errors.As(err, &target) {
 			t.Fatalf("error = %T %v, want *AuthError", err, err)
@@ -761,7 +770,7 @@ func TestTypedErrorStringsExcludeCredentialsAuthorizationAndMessageContent(t *te
 		defer server.Close()
 
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", userMessage)
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", userMessage)
 		var target *HTTPError
 		if !errors.As(err, &target) {
 			t.Fatalf("error = %T %v, want *HTTPError", err, err)
@@ -783,7 +792,7 @@ func TestTypedErrorStringsExcludeCredentialsAuthorizationAndMessageContent(t *te
 		defer server.Close()
 
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToGroup(context.Background(), 1671623, groupMessage)
+		_, err := client.Bot.IM.Message.SendToGroup(context.Background(), 1671623, groupMessage)
 		var target *BusinessError
 		if !errors.As(err, &target) {
 			t.Fatalf("error = %T %v, want *BusinessError", err, err)
@@ -802,7 +811,7 @@ func TestTypedErrorStringsExcludeCredentialsAuthorizationAndMessageContent(t *te
 		defer server.Close()
 
 		client := newFixtureClient(t, server, time.Now)
-		_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", userMessage)
+		_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", userMessage)
 		var target *MalformedResponseError
 		if !errors.As(err, &target) {
 			t.Fatalf("error = %T %v, want *MalformedResponseError", err, err)
@@ -830,7 +839,7 @@ func TestInjectedHTTPClientStillUsesRequestDeadline(t *testing.T) {
 		cfg.ConnectTimeout = 25 * time.Millisecond
 	})
 	started := time.Now()
-	_, err := client.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
+	_, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "hello")
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("request deadline took %v", elapsed)
 	}

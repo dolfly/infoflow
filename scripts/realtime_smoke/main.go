@@ -24,10 +24,10 @@ import (
 	"time"
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/webhook"
-	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	realtime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
+	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 )
 
 const (
@@ -408,7 +408,7 @@ func newWebSocketRunner(config smokeConfig) (*webSocketRunner, error) {
 	runner := &webSocketRunner{
 		client: client, config: config, diagnostics: diagnostics, callbackToken: callbackToken,
 	}
-	if err := client.Events.On("*", func(_ context.Context, event events.Event) error {
+	if err := client.Bot.Events.On("*", func(_ context.Context, event events.Event) error {
 		if isBusinessEvent(event) {
 			runner.businessCount.Add(1)
 		}
@@ -416,7 +416,7 @@ func newWebSocketRunner(config smokeConfig) (*webSocketRunner, error) {
 	}); err != nil {
 		return nil, err
 	}
-	if err := client.Events.On("heartbeat", func(context.Context, events.Event) error {
+	if err := client.Bot.Events.On("heartbeat", func(context.Context, events.Event) error {
 		runner.heartbeatCount.Add(1)
 		return nil
 	}); err != nil {
@@ -425,7 +425,7 @@ func newWebSocketRunner(config smokeConfig) (*webSocketRunner, error) {
 	interruptDialer := newSmokeInterruptDialer(infows.NewCoderDialer(clientConfig.HTTPClient))
 	options := webSocketSmokeSessionOptions(config)
 	options.Dialer = interruptDialer
-	session, err := client.WebSocket.NewSession(options)
+	session, err := client.Bot.WebSocket.NewSession(options)
 	if err != nil {
 		return nil, err
 	}
@@ -557,7 +557,7 @@ func (runner *webSocketRunner) RunPhase(ctx context.Context, routeID string) err
 		// failure can leave the platform outcome uncertain. This synchronous
 		// call must finish before runAdapter starts any cleanup or restoration.
 		runner.restoreRequired = true
-		if err := runner.client.WebSocket.Register(ctx, runner.callbackToken); err != nil {
+		if err := runner.client.Bot.WebSocket.Register(ctx, runner.callbackToken); err != nil {
 			return failed("registration")
 		}
 		return nil
@@ -602,7 +602,7 @@ func (runner *webSocketRunner) RunPhase(ctx context.Context, routeID string) err
 		if !runner.restoreRequired {
 			return blocked("callback_not_mutated")
 		}
-		_, err := runner.client.Webhook.Register(ctx, webhook.Registration{
+		_, err := runner.client.Bot.Webhook.Register(ctx, webhook.Registration{
 			CallbackURL: runner.config.restoreURL, Token: runner.config.restoreToken,
 			EncodingAESKey: runner.config.restoreAESKey,
 		})
@@ -642,13 +642,13 @@ func newWebhookRunner(config smokeConfig) (*webhookRunner, error) {
 		return nil, err
 	}
 	runner := &webhookRunner{client: client, config: config, diagnostics: diagnostics}
-	if err := client.Events.On("*", func(context.Context, events.Event) error {
+	if err := client.Bot.Events.On("*", func(context.Context, events.Event) error {
 		runner.dispatched.Add(1)
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	receiver, err := client.Webhook.NewReceiver(webhook.Options{
+	receiver, err := client.Bot.Webhook.NewReceiver(webhook.Options{
 		CheckToken: config.callbackToken, EncodingAESKey: config.callbackAESKey,
 	})
 	if err != nil {
@@ -665,7 +665,7 @@ func (runner *webhookRunner) RunPhase(ctx context.Context, routeID string) error
 			return failed("callback_listener")
 		}
 		runner.restoreRequired = true
-		_, err := runner.client.Webhook.Register(ctx, webhook.Registration{
+		_, err := runner.client.Bot.Webhook.Register(ctx, webhook.Registration{
 			CallbackURL: runner.config.callbackURL, Token: runner.config.callbackToken,
 			EncodingAESKey: runner.config.callbackAESKey,
 		})
@@ -694,7 +694,7 @@ func (runner *webhookRunner) RunPhase(ctx context.Context, routeID string) error
 		if !runner.restoreRequired {
 			return blocked("callback_not_mutated")
 		}
-		_, err := runner.client.Webhook.Register(ctx, webhook.Registration{
+		_, err := runner.client.Bot.Webhook.Register(ctx, webhook.Registration{
 			CallbackURL: runner.config.restoreURL, Token: runner.config.restoreToken,
 			EncodingAESKey: runner.config.restoreAESKey,
 		})

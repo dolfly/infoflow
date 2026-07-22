@@ -22,14 +22,14 @@ client, err := infoflow.NewClient(infoflow.Config{
     AppSecret: "...",
 })
 
-user, err := client.IM.Message.SendToUser(ctx, userID, text)
-group, err := client.IM.Message.SendToGroup(ctx, groupID, text)
+user, err := client.Bot.IM.Message.SendToUser(ctx, userID, text)
+group, err := client.Bot.IM.Message.SendToGroup(ctx, groupID, text)
 ```
 
 The additive robot-IM surface retains those text conveniences and also exposes
 typed user/group message requests, group message reads, message detail reads,
 recall, pin, emoji and voice-transcription operations through
-`client.IM.Message`. Message content returned by read APIs is retained as
+`client.Bot.IM.Message`. Message content returned by read APIs is retained as
 `json.RawMessage` to preserve every documented polymorphic field (including
 temporary image `downloadUrl`). Streaming-card methods accept and return raw
 JSON only: their field and envelope semantics are observed, not typed. List
@@ -64,11 +64,11 @@ realtime configuration is present.
 Every `Client` exposes:
 
 ```go
-client.Events
-client.Webhook.NewReceiver(options)
-client.Webhook.Register(ctx, registration)
-client.WebSocket.NewSession(options)
-client.WebSocket.Register(ctx, callbackToken)
+client.Bot.Events
+client.Bot.Webhook.NewReceiver(options)
+client.Bot.Webhook.Register(ctx, registration)
+client.Bot.WebSocket.NewSession(options)
+client.Bot.WebSocket.Register(ctx, callbackToken)
 ```
 
 Receivers and sessions constructed from the Client MUST use its shared event

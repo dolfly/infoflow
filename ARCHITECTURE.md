@@ -1,5 +1,34 @@
 # Architecture
 
+## Identity-first package ownership
+
+The root `infoflow` package is intentionally small: it owns only `Client`,
+configuration, public errors, and runtime assembly. Public capability types are
+discovered from their owning packages:
+
+```text
+infoflow
+├── bot
+│   ├── im
+│   ├── robot
+│   ├── events
+│   ├── webhook
+│   ├── websocket
+│   └── internal/{callback,realtime}
+├── user
+│   ├── im
+│   ├── calendar
+│   ├── meeting
+│   └── internal
+├── userauthorization
+└── internal/{auth,envelope,runtime,sdkerrors,transport}
+```
+
+Capability packages never import the aggregate root. Bot-only callback and
+realtime machinery stays below `bot/internal`; infrastructure shared by both
+identity families stays in root `internal`. Go tests remain colocated by package
+as standard `*_test.go` files; the repository does not use a `src` directory.
+
 The SDK keeps one root package facade while separating protocol and runtime
 responsibilities into focused packages:
 
@@ -22,8 +51,8 @@ Realtime Observer / OnError <--- redacted lifecycle records from every T4 layer
 ## Root runtime
 
 `Client` copies and normalizes `Config`, assembles the runtime, and exposes
-`client.IM.Message`, `client.Events`, `client.Webhook`, and
-`client.WebSocket`. Webhook receivers and WebSocket sessions created by the
+`client.Bot.IM.Message`, `client.Bot.Events`, `client.Bot.Webhook`, and
+`client.Bot.WebSocket`. Webhook receivers and WebSocket sessions created by the
 Client inherit the same dispatcher, observer/error hooks, HTTP/auth runtime,
 and redaction policy unless an advanced option explicitly replaces a seam.
 

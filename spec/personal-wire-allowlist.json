@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {"path":"bot/im/message_operations.go","line":559,"matched_text":"interactivity_personal_msg_content","category":"wire_url_or_route_id","service_contract_reference":"POST_im_streaming_card_update_user","reason":"The service route contains the legacy wire term."},
+    {"path":"scripts/smoke_adapter/main.go","line":1156,"matched_text":"\"INFOFLOW_SMOKE_PERSONAL_INSTANCE_ID\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1160,"matched_text":"\"INFOFLOW_SMOKE_PERSONAL_PERMISSION\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1173,"matched_text":"\"INFOFLOW_PERSONAL_MEETING_INVITEE\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1177,"matched_text":"\"INFOFLOW_ALLOW_PERSONAL_CALENDAR_MUTATION\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1196,"matched_text":"\"INFOFLOW_PERSONAL_MEETING_ARTIFACT_ONLY\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1199,"matched_text":"\"INFOFLOW_PERSONAL_MEETING_END_SIGNAL_FILE\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1200,"matched_text":"\"INFOFLOW_PERSONAL_MEETING_END_SIGNAL\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1200,"matched_text":"\"INFOFLOW_PERSONAL_MEETING_ENDED\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":1201,"matched_text":"\"INFOFLOW_PERSONAL_MEETING_END_TIMEOUT_SECONDS\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"Existing operator input is retained verbatim."},
+    {"path":"scripts/smoke_adapter/main.go","line":3258,"matched_text":"\"new_personal_msg_content\"","category":"wire_json_key","service_contract_reference":"POST_im_streaming_card_update_user","reason":"The service payload key is fixed by the wire contract."},
+    {"path":"scripts/smoke_adapter/main.go","line":3258,"matched_text":"\"personal_msg_content\"","category":"wire_json_key","service_contract_reference":"POST_im_streaming_card_update_user","reason":"The nested service payload key is fixed by the wire contract."},
+    {"path":"scripts/smoke_adapter/main_test.go","line":854,"matched_text":"\"INFOFLOW_ALLOW_PERSONAL_CALENDAR_MUTATION\"","category":"environment_input","service_contract_reference":"existing smoke environment contract","reason":"The test verifies the retained operator input."}
+  ]
+}

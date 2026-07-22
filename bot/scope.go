@@ -1,0 +1,18 @@
+// Package bot owns capabilities invoked with the Bot/App identity.
+package bot
+
+import (
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
+)
+
+type Scope struct {
+	IM        im.Service
+	Robot     robot.Service
+	Events    *events.Dispatcher
+	Webhook   webhook.Service
+	WebSocket websocket.Service
+}

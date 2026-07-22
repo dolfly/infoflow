@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package infoflow;
 
-option go_package = "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket/framepb;framepb";
+option go_package = "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket/framepb;framepb";
 
 message Header {
   string key = 1;

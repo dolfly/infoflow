@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
 )
 
 const DefaultBaseURL = "https://api.im.baidu.com/api/v1"
@@ -33,19 +34,43 @@ type Config struct {
 	TokenRefreshSkew time.Duration
 	HTTPClient       *http.Client
 	Realtime         RealtimeConfig
-	Personal         PersonalConfig
+	User             user.Config
 }
 
 // RealtimeConfig configures only the additive T4 runtime. Existing L1 calls
 // remain silent and do not emit these diagnostics.
 type RealtimeConfig struct {
-	Observer    realtime.Observer
-	Diagnostics realtime.DiagnosticHandler
-	OnError     realtime.ErrorHandler
+	Observer    events.Observer
+	Diagnostics events.DiagnosticHandler
+	OnError     events.ErrorHandler
 }
 
-func (config RealtimeConfig) resolvedObserver() realtime.Observer {
-	return realtime.Observers(config.Observer, config.Diagnostics)
+func (config RealtimeConfig) resolvedObserver() events.Observer {
+	return combineObservers(config.Observer, config.Diagnostics)
+}
+
+type observerGroup []events.Observer
+
+func (group observerGroup) Observe(diagnostic events.Diagnostic) {
+	for _, observer := range group {
+		observer.Observe(diagnostic)
+	}
+}
+
+func combineObservers(observers ...events.Observer) events.Observer {
+	group := make(observerGroup, 0, len(observers))
+	for _, observer := range observers {
+		if observer != nil {
+			group = append(group, observer)
+		}
+	}
+	if len(group) == 0 {
+		return nil
+	}
+	if len(group) == 1 {
+		return group[0]
+	}
+	return group
 }
 
 type runtimeConfig struct {
@@ -57,7 +82,7 @@ type runtimeConfig struct {
 	tokenRefreshSkew time.Duration
 	httpClient       *http.Client
 	realtime         RealtimeConfig
-	personal         PersonalConfig
+	user             user.Config
 }
 
 func normalizeConfig(cfg Config) (runtimeConfig, error) {
@@ -111,6 +136,6 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 		tokenRefreshSkew: refreshSkew,
 		httpClient:       cfg.HTTPClient,
 		realtime:         cfg.Realtime,
-		personal:         cfg.Personal,
+		user:             cfg.User,
 	}, nil
 }

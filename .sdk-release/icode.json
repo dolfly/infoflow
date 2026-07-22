@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "provider": "icode_review",
+  "repository": {
+    "name": "infoflow-go-sdk",
+    "remote": "ssh://wangyi71@icode.baidu.com:8235/baidu/baidu-hi/infoflow-go-sdk",
+    "default_remote_name": "origin",
+    "default_target_branch": "integration/sdk",
+    "canonical_integration_branch": "integration/sdk",
+    "handoff_branch_source": "canonical_integration_branch",
+    "handoff_branch_template": "integration/sdk",
+    "review_ref_template": "refs/for/{branch}",
+    "manual_review_url": "http://icode.baidu.com/myreview/changes/c/baidu/baidu-hi/infoflow-go-sdk/"
+  },
+  "commit": {
+    "requires_change_id": true,
+    "commit_msg_hook_url": "http://icode.baidu.com/tools/hooks/commit-msg",
+    "requires_icafe_card_id": true,
+    "icafe_card_position": "subject_prefix",
+    "icafe_card_pattern": "^so-comm-[0-9]+\\b",
+    "subject_pattern": "^so-comm-[0-9]+\\s+(feat|fix|test|refactor|chore|docs)(\\([a-z0-9-]+\\))?:\\s+.+"
+  },
+  "icafe": {
+    "space_id": "so-comm",
+    "default_card_type": "Story",
+    "bug_card_type": "Bug",
+    "default_status": "进行中",
+    "assignee_source": "current_user",
+    "creation_policy": "create_or_reuse_before_commit",
+    "title_template": "[{repository.name}][{language}/{type}] {summary}",
+    "description_required_fields": [
+      "change_id",
+      "language",
+      "sdk_repo",
+      "release_branch",
+      "commit",
+      "validation_summary",
+      "smoke_status",
+      "run_artifacts"
+    ]
+  },
+  "branch_creation": {
+    "required_before_review_push": true,
+    "method": "icode-cli api create_branch",
+    "default_from": "master"
+  },
+  "manual_release": {
+    "requires_human_review_and_merge": true,
+    "requires_human_icafe_state_transition": true,
+    "requires_human_publish": true,
+    "requires_human_tag": true
+  },
+  "policy": {
+    "allow_agent_push": true,
+    "review_push_auto_after_validated": true,
+    "require_human_approval_before_push": false,
+    "allow_multi_commit_push": true,
+    "review_ref_pattern": "refs/for/integration/sdk",
+    "review_ref_requires_card": true,
+    "forbidden_refs": [
+      "refs/heads/*",
+      "refs/heads/master",
+      "refs/heads/main"
+    ]
+  }
+}

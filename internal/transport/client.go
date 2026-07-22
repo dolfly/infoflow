@@ -83,7 +83,7 @@ func (c *Client) Get(ctx context.Context, route string, query url.Values, token 
 }
 
 // GetWithHeaders performs one GET with route-scoped headers. It is used by
-// personal APIs whose identity is carried in a token header rather than the
+// user APIs whose identity is carried in a token header rather than the
 // application Authorization header.
 func (c *Client) GetWithHeaders(ctx context.Context, route string, query url.Values, token string, headers http.Header) ([]byte, error) {
 	requestContext, cancel := context.WithTimeout(ctx, c.requestTimeout)

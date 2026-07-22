@@ -34,7 +34,7 @@ func main() {
         log.Fatal(err)
     }
 
-    userResult, err := client.IM.Message.SendToUser(
+    userResult, err := client.Bot.IM.Message.SendToUser(
         context.Background(),
         "zhangsan",
         "Hello!",
@@ -44,7 +44,7 @@ func main() {
     }
     _ = userResult.MessageKey
 
-    groupResult, err := client.IM.Message.SendToGroup(
+    groupResult, err := client.Bot.IM.Message.SendToGroup(
         context.Background(),
         1671623,
         "Hello, Group!",
@@ -64,18 +64,18 @@ raw app key/secret; its errors and diagnostics never expose them.
 
 ## Realtime events
 
-`client.Events` is one transport-neutral dispatcher shared by receivers and
-sessions created through `client.Webhook` and `client.WebSocket`. Register a
+`client.Bot.Events` is one transport-neutral dispatcher shared by receivers and
+sessions created through `client.Bot.Webhook` and `client.Bot.WebSocket`. Register a
 handler once and use it with either receive mode:
 
 ```go
 import (
     "context"
 
-    "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/events"
+    "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 )
 
-err := client.Events.On("private.text", func(ctx context.Context, event events.Event) error {
+err := client.Bot.Events.On("private.text", func(ctx context.Context, event events.Event) error {
     payload := event.Payload()       // defensive copy
     raw := event.RawPayload()        // defensive copy
     _, _ = payload, raw
@@ -101,9 +101,9 @@ Create a framework-neutral receiver and translate its stable response into
 your HTTP framework's response type:
 
 ```go
-import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/webhook"
+import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 
-receiver, err := client.Webhook.NewReceiver(webhook.Options{
+receiver, err := client.Bot.Webhook.NewReceiver(webhook.Options{
     CheckToken:     "your-check-token",
     EncodingAESKey: "your-aes-key",
 })
@@ -129,7 +129,7 @@ Registering Webhook delivery uses the Client's existing authenticated
 transport and requires an absolute HTTPS URL:
 
 ```go
-_, err = client.Webhook.Register(ctx, webhook.Registration{
+_, err = client.Bot.Webhook.Register(ctx, webhook.Registration{
     CallbackURL:    "https://example.test/infoflow/events",
     Token:          "your-check-token",
     EncodingAESKey: "your-aes-key",
@@ -145,9 +145,9 @@ sends `receiveMsgState: 1` and deliberately omits `enWebSocket`.
 endpoint allocation and the WebSocket handshake:
 
 ```go
-import infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/websocket"
+import infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 
-session, err := client.WebSocket.NewSession(infows.SessionOptions{})
+session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{})
 if err != nil {
     return err
 }
@@ -167,14 +167,14 @@ the Phase-1 server heartbeat/reconnect policy, dispatches DATA events on the
 shared dispatcher, and ACKs an event after callback submission is accepted;
 ACK does not wait for handler completion. Queue rejection means no ACK.
 Connection/transport failures also dispatch a secret-safe `error` lifecycle
-event through `client.Events`.
+event through `client.Bot.Events`.
 
 `AutoAck` and `AutoRegister` default to true. They are pointers so an explicit
 false remains distinguishable from an omitted value:
 
 ```go
 disabled := false
-session, err := client.WebSocket.NewSession(infows.SessionOptions{
+session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{
     AutoAck:      &disabled,
     AutoRegister: &disabled,
 })
@@ -188,7 +188,7 @@ writer I/O failure enter one reconnect loop that allocates a fresh endpoint;
 manual `Disconnect` cancels in-flight connect/reconnect work. A later explicit
 `Connect` starts a new connection lifecycle.
 
-`client.WebSocket.Register(ctx, token)` is the synchronous form of the same
+`client.Bot.WebSocket.Register(ctx, token)` is the synchronous form of the same
 mode switch. The token must be a securely generated 32-character lowercase
 hex value. Use it with `AutoRegister: &disabled` when registration and later
 callback restoration must have an explicit order, as in operational smoke or
@@ -222,16 +222,16 @@ L1 remains silent by design. Realtime diagnostics are opt-in through
 `Config.Realtime` and do not change L1 wire behavior:
 
 ```go
-import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/realtime"
+import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 
 client, err := infoflow.NewClient(infoflow.Config{
     AppKey:    "your-app-key",
     AppSecret: "your-original-app-secret",
     Realtime: infoflow.RealtimeConfig{
-        Diagnostics: func(record realtime.Diagnostic) {
+        Diagnostics: func(record events.Diagnostic) {
             // Forward the closed, redacted record to your logger/metrics system.
         },
-        OnError: func(runtimeErr realtime.RuntimeError) {
+        OnError: func(runtimeErr events.RuntimeError) {
             // Handle a safe category; no underlying payload-bearing error is exposed.
         },
     },

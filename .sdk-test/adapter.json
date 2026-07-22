@@ -1,0 +1,27 @@
+{
+  "schema_version": "sdk-test-adapter/v1",
+  "sdk": "go",
+  "runner": {
+    "command": ["go", "run", "./scripts/regression_test"],
+    "plan_argument": "--plan",
+    "output_argument": "--out"
+  },
+  "adapters": {
+    "event.dispatcher": {"checks": ["handler_routing", "error_isolation", "local_fixture_dispatch", "handler_registration"], "selector": "go test ./bot/events"},
+    "im.group.lifecycle": {"checks": ["request_shape", "response_parsing", "cleanup_logic", "disposable_group_workflow", "read_only_group_shape_when_available", "cleanup"], "selector": "go test . -run Group|go test ./scripts/smoke_adapter -run Group"},
+    "im.message.management": {"checks": ["request_shape", "response_parsing", "error_mapping", "safe_message_fixture", "mutation_or_read_shape", "cleanup_when_required"], "selector": "go test . -run Message"},
+    "im.message.send": {"checks": ["serialization", "response_normalization", "error_mapping", "safe_private_or_group_send", "normalized_result_shape"], "selector": "go test . -run Send"},
+    "im.streaming-card": {"checks": ["request_shape", "session_helper", "response_parsing", "safe_card_create", "safe_card_update_when_token_available"], "selector": "go test . -run Streaming|go test ./scripts/smoke_adapter -run Streaming"},
+    "legacy.calendar": {"checks": ["request_shape", "response_parsing", "cleanup_logic", "disposable_calendar_event_workflow", "free_busy_when_available"], "selector": "go test ./scripts/smoke_adapter -run Calendar"},
+    "legacy.meeting": {"checks": ["request_shape", "response_parsing", "safe_meeting_read_or_fixture", "mutation_only_with_owner_approval"], "selector": "go test ./scripts/smoke_adapter -run Meeting"},
+    "package.install": {"checks": ["source_import", "metadata_check", "clean_install", "import", "version", "public_surface"], "selector": "go list/go test clean consumer"},
+    "user.calendar": {"checks": ["ugate_header", "request_shape", "cleanup_logic", "ugate_calendar_read", "disposable_event_workflow_when_available"], "selector": "go test . -run User.*Calendar|go test ./scripts/smoke_adapter -run UserUGateCalendar"},
+    "user.identity": {"checks": ["header_isolation", "wrapper_semantics", "skip_logic", "summary_event_conformance", "identity_modes", "grant_dependent_cases", "cleanup", "summary_async_completion"], "selector": "go test . -run User|go test ./bot/events -run Summary|go test ./scripts/smoke_adapter -run Identity|Grant|Summary"},
+    "user.meeting": {"checks": ["ugate_header", "request_shape", "response_parsing", "ugate_meeting_read", "call_only_with_owner_approval"], "selector": "go test . -run UserMeeting|go test ./scripts/smoke_adapter -run Meeting"},
+    "robot.commands": {"checks": ["request_shape", "response_parsing", "restore_logic", "get_commands", "restore_safe_mutation_when_available"], "selector": "go test . -run GroupWorkbench|go test ./scripts/smoke_adapter -run Menu"},
+    "robot.menu-callback": {"checks": ["request_shape", "response_parsing", "restore_logic", "menu_get", "restore_safe_menu_update_when_available", "callback_update_when_restore_safe"], "selector": "go test . -run Callback|Workbench|go test ./scripts/realtime_smoke -run Webhook"},
+    "robot.safe-online-core": {"checks": ["auth_header", "response_parsing", "error_mapping", "safe_online_read", "normalized_result_shape"], "selector": "go test . -run Auth|Envelope|Error"},
+    "webhook.runtime": {"checks": ["challenge_fixture", "decrypt_fixture", "dispatch_fixture", "receiver_construct", "live_callback_when_available"], "selector": "go test ./bot/webhook|go test . -run Webhook"},
+    "websocket.runtime": {"checks": ["state_machine", "frame_codec", "event_dispatch", "reconnect", "allocate_connect", "receive_ack"], "selector": "go test ./bot/websocket|go test . -run WebSocket"}
+  }
+}
