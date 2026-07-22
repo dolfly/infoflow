@@ -1489,6 +1489,55 @@ func TestIsolatedGroupCaseInvokesOneOperationAndFinalDisband(t *testing.T) {
 	}
 }
 
+func TestIsolatedManagersSetUsesPublicSDKRequestShape(t *testing.T) {
+	var routes []string
+	var managerBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/addMembers":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/im/group/managers/set":
+			if err := json.NewDecoder(r.Body).Decode(&managerBody); err != nil {
+				t.Fatal(err)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"bizCode":200,"bizData":{}}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{groupOwner: "owner@example.invalid", safeMember: "member@example.invalid", agentID: 1, runID: "run"}, smokeCase{CaseID: "im.group.managers.set", RouteID: "POST_im_group_managers_set"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	wantBody := map[string]any{
+		"groupId":       float64(101),
+		"userEmails":    []any{"member@example.invalid"},
+		"robotAgentIds": []any{},
+	}
+	if !reflect.DeepEqual(managerBody, wantBody) {
+		t.Fatalf("manager request shape=%#v, want=%#v", managerBody, wantBody)
+	}
+	wantRoutes := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/addMembers,/api/v1/im/group/managers/set,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != wantRoutes {
+		t.Fatalf("routes=%v", routes)
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "101") || strings.Contains(got, "example.invalid") {
+		t.Fatalf("evidence leaked fixture identifier: %s", got)
+	}
+}
+
 func TestIsolatedLeavePreflightsWithoutCreatingGroup(t *testing.T) {
 	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret"})
 	if err != nil {
