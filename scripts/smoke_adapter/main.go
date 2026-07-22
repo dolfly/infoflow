@@ -130,6 +130,12 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 
 	r := baseResult(c, env.runID, "blocked", cleanupFor(c.CaseID), "unsupported_case")
 	switch c.CaseID {
+	case "go.im.group.restore.probe":
+		if env.groupOwner == "" {
+			r.Evidence = evidence("sdk_public_group_restore_probe", "missing_input")
+			break
+		}
+		r = runGroupRestoreProbe(ctx, client, env, c, now, sleep)
 	case "auth.token.issue":
 		// GetInfo is the smallest read-only proof that the SDK obtained and used
 		// an access token through its public facade.
@@ -2949,10 +2955,9 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 	if env.agentID <= 0 {
 		return r
 	}
-	includeMember := c.CaseID != "im.group.members.add"
-	members := []string{env.groupOwner}
-	if includeMember && env.safeMember != "" && env.safeMember != env.groupOwner {
-		members = append(members, env.safeMember)
+	if c.CaseID == "im.group.leave.secondary" {
+		r.Evidence = evidence("sdk_public_im_group_leave_secondary", "missing_secondary_bot_identity")
+		return r
 	}
 	var created botim.CreateGroupResult
 	var err error
@@ -2961,7 +2966,7 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 		leaseAttempts++
 		created, err = client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
 			GroupName: safeMessage("isolated-group-case", now()), GroupOwner: env.groupOwner,
-			MemberList: members, RobotList: []int64{env.agentID}, RobotManagers: []int64{env.agentID},
+			MemberList:    []string{env.groupOwner},
 			FriendlyLevel: 3, SearchAbility: 0,
 		})
 		if err != nil {
@@ -2997,21 +3002,45 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 		if !leaseOpen {
 			return
 		}
+		var restoreErr error
+		restoreAttempts := 0
 		if authEnabled {
-			sleep(env.interval)
-			_, _ = client.Bot.IM.Group.CancelAuth(context.Background(), botim.GroupIDRequest{GroupID: created.GroupID})
-			authEnabled = false
+			for restoreAttempts < 3 {
+				restoreAttempts++
+				sleep(env.interval)
+				_, restoreErr = client.Bot.IM.Group.CancelAuth(context.Background(), botim.GroupIDRequest{GroupID: created.GroupID})
+				if restoreErr == nil {
+					authEnabled = false
+					break
+				}
+			}
 		}
-		sleep(env.interval)
-		_, cleanupErr := client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		var cleanupErr error
+		disbandAttempts := 0
+		for disbandAttempts < 3 {
+			disbandAttempts++
+			sleep(env.interval)
+			_, cleanupErr = client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+			if cleanupErr == nil {
+				break
+			}
+		}
 		if cleanupErr != nil {
 			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_final_disband", cleanupErr)
 			r.Evidence["case_id"] = c.CaseID
 			r.Evidence["disposable_group_id_persisted"] = false
+			r.Evidence["restore_attempt_count"] = restoreAttempts
+			r.Evidence["disband_attempt_count"] = disbandAttempts
 			return
 		}
 		r.CleanupStatus = "completed"
 		r.Evidence["final_disband_verified"] = true
+		r.Evidence["restore_attempt_count"] = restoreAttempts
+		r.Evidence["disband_attempt_count"] = disbandAttempts
+		if restoreErr != nil {
+			r.Status = "failed"
+			r.Evidence["classification"] = "state_restore_failed_but_disband_completed"
+		}
 	}()
 
 	sleep(env.interval)
@@ -3034,12 +3063,18 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 			}
 			_, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
 		case "im.group.member.remark.update":
-			_, err = client.Bot.IM.Group.ModifyUserRemark(ctx, botim.ModifyUserRemarkRequest{ToUserID: env.safeMember, GroupID: strconv.FormatInt(created.GroupID, 10), Remark: "SDK smoke"})
+			if _, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}); err == nil {
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.ModifyUserRemark(ctx, botim.ModifyUserRemarkRequest{ToUserID: env.safeMember, GroupID: strconv.FormatInt(created.GroupID, 10), Remark: "SDK smoke"})
+			}
 		case "im.group.managers.set":
 			if env.safeMember == "" || env.safeMember == env.groupOwner {
 				return errors.New("distinct safe member is required")
 			}
-			_, err = client.Bot.IM.Group.SetManagers(ctx, botim.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.safeMember}})
+			if _, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}); err == nil {
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.SetManagers(ctx, botim.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.safeMember}})
+			}
 		case "im.group.auth.enable":
 			_, err = client.Bot.IM.Group.SupportAuth(ctx, group)
 			if err == nil {
@@ -3061,9 +3096,10 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 		case "im.group.tab.create":
 			_, err = client.Bot.IM.Group.AddChatTab(ctx, botim.AddChatTabRequest{ChatID: created.GroupID, TabName: "SDK smoke", TabLink: "https://example.com/infoflow-sdk-smoke"})
 		case "im.group.members.remove":
-			_, err = client.Bot.IM.Group.RemoveMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
-		case "im.group.leave.secondary":
-			_, err = client.Bot.IM.Group.Quit(ctx, group)
+			if _, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}); err == nil {
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.RemoveMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
+			}
 		case "im.group.disband.cleanup":
 			_, err = client.Bot.IM.Group.Disband(ctx, botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
 			if err == nil {
@@ -3084,6 +3120,73 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 	r.Evidence["disposable_group_id_persisted"] = false
 	r.Evidence["lease_attempt_count"] = leaseAttempts
 	r.Evidence["single_case_operation"] = true
+	return r
+}
+
+func runGroupRestoreProbe(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_input")
+	created, err := client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+		GroupName: safeMessage("restore-probe", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+		return r
+	}
+	authEnabled := false
+	r.CleanupStatus = "pending_restore_and_disband"
+	defer func() {
+		restoreAttempts := 0
+		var restoreErr error
+		if authEnabled {
+			for restoreAttempts < 3 {
+				restoreAttempts++
+				sleep(env.interval)
+				_, restoreErr = client.Bot.IM.Group.CancelAuth(context.Background(), botim.GroupIDRequest{GroupID: created.GroupID})
+				if restoreErr == nil {
+					break
+				}
+			}
+		}
+		disbandAttempts := 0
+		var disbandErr error
+		for disbandAttempts < 3 {
+			disbandAttempts++
+			sleep(env.interval)
+			_, disbandErr = client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+			if disbandErr == nil {
+				break
+			}
+		}
+		if disbandErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_restore_probe_disband", disbandErr)
+		} else if restoreErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", failureEvidence("sdk_public_group_restore_probe_cancel_auth", restoreErr)
+			r.Evidence["classification"] = "state_restore_failed_but_disband_completed"
+		} else {
+			r.CleanupStatus = "completed"
+			r.Evidence["state_restored_before_disband"] = true
+			r.Evidence["final_disband_verified"] = true
+		}
+		r.Evidence["restore_attempt_count"] = restoreAttempts
+		r.Evidence["disband_attempt_count"] = disbandAttempts
+		r.Evidence["disposable_group_id_persisted"] = false
+	}()
+
+	sleep(env.interval)
+	if _, err = client.Bot.IM.Group.UpdateBulletin(ctx, botim.UpdateBulletinRequest{GroupID: created.GroupID, Bulletin: "InfoFlow SDK restore probe"}); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_restore_probe_bulletin", err)
+		return r
+	}
+	sleep(env.interval)
+	if _, err = client.Bot.IM.Group.SupportAuth(ctx, botim.GroupIDRequest{GroupID: created.GroupID}); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_restore_probe_support_auth", err)
+		return r
+	}
+	authEnabled = true
+	r.Status, r.Evidence = "passed", evidence("sdk_public_group_restore_probe", "target_operations_passed")
+	r.Evidence["bulletin_updated"] = true
+	r.Evidence["auth_enabled"] = true
 	return r
 }
 

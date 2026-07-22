@@ -1489,34 +1489,20 @@ func TestIsolatedGroupCaseInvokesOneOperationAndFinalDisband(t *testing.T) {
 	}
 }
 
-func TestIsolatedLeaveReportsFinalDisbandFailure(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/auth/app_access_token":
-			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
-		case "/api/v1/robot/group/create":
-			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
-		case "/api/v1/im/group/quit":
-			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
-		case "/api/v1/robot/group/disband":
-			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":403,"errmsg":"not manager"}}`)
-		default:
-			t.Fatalf("unexpected route %s", r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+func TestIsolatedLeavePreflightsWithoutCreatingGroup(t *testing.T) {
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := runIsolatedGroupCase(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, runID: "run"}, smokeCase{CaseID: "im.group.leave.secondary", RouteID: "POST_im_group_quit"}, time.Now, func(time.Duration) {})
-	if r.Status != "failed" || r.CleanupStatus != "cleanup_failed_needs_owner_attention" {
+	if r.Status != "blocked" || r.CleanupStatus != "cleanup_not_needed_no_resource_created" || r.Evidence["classification"] != "missing_secondary_bot_identity" {
 		t.Fatalf("result=%#v", r)
 	}
 }
 
 func TestIsolatedAuthEnableDisablesBeforeFinalDisband(t *testing.T) {
 	var routes []string
+	cancelCalls, disbandCalls := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		routes = append(routes, r.URL.Path)
 		switch r.URL.Path {
@@ -1524,8 +1510,22 @@ func TestIsolatedAuthEnableDisablesBeforeFinalDisband(t *testing.T) {
 			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
 		case "/api/v1/robot/group/create":
 			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
-		case "/api/v1/robot/group/supportAuth", "/api/v1/robot/group/cancelAuth", "/api/v1/robot/group/disband":
+		case "/api/v1/robot/group/supportAuth":
 			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/robot/group/cancelAuth":
+			cancelCalls++
+			if cancelCalls == 1 {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":451,"errmsg":"settling"}}`)
+			} else {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+			}
+		case "/api/v1/robot/group/disband":
+			disbandCalls++
+			if disbandCalls == 1 {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":451,"errmsg":"settling"}}`)
+			} else {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+			}
 		default:
 			t.Fatalf("unexpected route %s", r.URL.Path)
 		}
@@ -1539,7 +1539,37 @@ func TestIsolatedAuthEnableDisablesBeforeFinalDisband(t *testing.T) {
 	if r.Status != "passed" || r.CleanupStatus != "completed" {
 		t.Fatalf("result=%#v", r)
 	}
-	want := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/supportAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/disband"
+	want := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/supportAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/disband,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != want {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestGroupRestoreProbeRestoresBeforeDisband(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/updateBulletin", "/api/v1/robot/group/supportAuth", "/api/v1/robot/group/cancelAuth", "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runGroupRestoreProbe(context.Background(), client, environment{groupOwner: "owner@baidu.com", runID: "run"}, smokeCase{CaseID: "go.im.group.restore.probe", RouteID: "probe"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["state_restored_before_disband"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	want := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/updateBulletin,/api/v1/robot/group/supportAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/disband"
 	if strings.Join(routes, ",") != want {
 		t.Fatalf("routes=%v", routes)
 	}
