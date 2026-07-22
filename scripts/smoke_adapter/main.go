@@ -277,12 +277,16 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		"im.group.bulletin.update", "im.group.members.add", "im.group.member.remark.update",
 		"im.group.managers.set", "im.group.auth.enable", "im.group.auth.disable",
 		"im.group.menu-visibility.set", "im.group.sidebar.replace", "im.group.tab.create",
-		"im.group.members.remove", "im.group.disband.cleanup":
+		"im.group.members.remove", "im.group.leave.secondary", "im.group.disband.cleanup":
 		if env.groupOwner == "" {
 			r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_input")
 			break
 		}
-		r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
+		if c.CaseID == "robot.group.lifecycle.full" {
+			r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
+		} else {
+			r = runIsolatedGroupCase(ctx, client, env, c, now, sleep)
+		}
 	case "robot.group.menu_visibility.disposable":
 		if env.groupOwner == "" || env.agentID <= 0 {
 			r.Evidence = evidence("sdk_public_group_menu_visibility", "missing_input")
@@ -431,9 +435,6 @@ func surfaceTerminalResult(c smokeCase, runID string) (result, bool) {
 		"im.bubble-workflow-card.render.group", "im.bubble-workflow-card.revoke-group.cleanup", "im.bubble-workflow-card.render.user", "im.bubble-workflow-card.revoke-user.cleanup",
 		"message.single.file.send", "robot.menu.get", "robot.menu.update.restore":
 		classification = "product_unsupported_surface_absent"
-	case "im.group.leave.secondary":
-		status = "blocked"
-		classification = "automatic_cleanup_invariant_unavailable"
 	case "legacy.calendar.free_busy", "legacy.calendar.create_event", "legacy.calendar.get_event", "legacy.calendar.update_event", "legacy.calendar.delete_event.cleanup",
 		"legacy.meeting.call", "legacy.meeting.batch_invite", "legacy.meeting.fetch_asr", "legacy.meeting.fetch_aigc", "legacy.meeting.fetch_link", "legacy.meeting.join_group":
 		status = "blocked"
@@ -2938,6 +2939,152 @@ func menuAndUserManagerEvidence(states map[string]string, diagnostics map[string
 	evidence["robot_admission"] = robotAdmission
 	evidence["manager_target"] = "configured_distinct_safe_member"
 	return evidence
+}
+
+// runIsolatedGroupCase gives every shared manifest case its own disposable
+// group lease. It invokes only the setup required by that case and always
+// attempts a final disband while the group remains reachable by the robot.
+func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_input")
+	if env.agentID <= 0 {
+		return r
+	}
+	includeMember := c.CaseID != "im.group.members.add"
+	members := []string{env.groupOwner}
+	if includeMember && env.safeMember != "" && env.safeMember != env.groupOwner {
+		members = append(members, env.safeMember)
+	}
+	var created botim.CreateGroupResult
+	var err error
+	leaseAttempts := 0
+	for leaseAttempts < 3 {
+		leaseAttempts++
+		created, err = client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+			GroupName: safeMessage("isolated-group-case", now()), GroupOwner: env.groupOwner,
+			MemberList: members, RobotList: []int64{env.agentID}, RobotManagers: []int64{env.agentID},
+			FriendlyLevel: 3, SearchAbility: 0,
+		})
+		if err != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+			return r
+		}
+		robotRejected := false
+		for _, id := range created.FailRobotIDs {
+			if id == env.agentID {
+				robotRejected = true
+				break
+			}
+		}
+		if !robotRejected {
+			break
+		}
+		sleep(env.interval)
+		if _, cleanupErr := client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner}); cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_rejected_lease_disband", cleanupErr)
+			return r
+		}
+		created = botim.CreateGroupResult{}
+		sleep(env.interval)
+	}
+	if created.GroupID <= 0 {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", evidence("sdk_public_group_create", "robot_admission_rejected_after_bounded_retries")
+		return r
+	}
+	leaseOpen := true
+	authEnabled := false
+	r.CleanupStatus = "pending_final_disband"
+	defer func() {
+		if !leaseOpen {
+			return
+		}
+		if authEnabled {
+			sleep(env.interval)
+			_, _ = client.Bot.IM.Group.CancelAuth(context.Background(), botim.GroupIDRequest{GroupID: created.GroupID})
+			authEnabled = false
+		}
+		sleep(env.interval)
+		_, cleanupErr := client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_final_disband", cleanupErr)
+			r.Evidence["case_id"] = c.CaseID
+			r.Evidence["disposable_group_id_persisted"] = false
+			return
+		}
+		r.CleanupStatus = "completed"
+		r.Evidence["final_disband_verified"] = true
+	}()
+
+	sleep(env.interval)
+	group := botim.GroupIDRequest{GroupID: created.GroupID}
+	invoke := func() error {
+		switch c.CaseID {
+		case "im.group.create":
+			return nil
+		case "im.group.info.get":
+			_, err = client.Bot.IM.Group.GetInfo(ctx, group)
+		case "im.group.members.list":
+			_, err = client.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+		case "im.group.profile.rename":
+			_, err = client.Bot.IM.Group.UpdateName(ctx, botim.UpdateGroupNameRequest{GroupID: created.GroupID, Name: safeMessage("renamed", now())})
+		case "im.group.bulletin.update":
+			_, err = client.Bot.IM.Group.UpdateBulletin(ctx, botim.UpdateBulletinRequest{GroupID: created.GroupID, Bulletin: "InfoFlow SDK disposable smoke"})
+		case "im.group.members.add":
+			if env.safeMember == "" || env.safeMember == env.groupOwner {
+				return errors.New("distinct safe member is required")
+			}
+			_, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
+		case "im.group.member.remark.update":
+			_, err = client.Bot.IM.Group.ModifyUserRemark(ctx, botim.ModifyUserRemarkRequest{ToUserID: env.safeMember, GroupID: strconv.FormatInt(created.GroupID, 10), Remark: "SDK smoke"})
+		case "im.group.managers.set":
+			if env.safeMember == "" || env.safeMember == env.groupOwner {
+				return errors.New("distinct safe member is required")
+			}
+			_, err = client.Bot.IM.Group.SetManagers(ctx, botim.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.safeMember}})
+		case "im.group.auth.enable":
+			_, err = client.Bot.IM.Group.SupportAuth(ctx, group)
+			if err == nil {
+				authEnabled = true
+			}
+		case "im.group.auth.disable":
+			if _, err = client.Bot.IM.Group.SupportAuth(ctx, group); err == nil {
+				authEnabled = true
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.CancelAuth(ctx, group)
+				if err == nil {
+					authEnabled = false
+				}
+			}
+		case "im.group.menu-visibility.set":
+			_, err = client.Bot.IM.Group.UpdateMenuVisible(ctx, botim.UpdateMenuVisibilityRequest{GroupID: created.GroupID, CustomMenus: botim.MenuVisibility{OperationType: "show", MainMenuKeys: nonEmptyString(env.menuMainKey)}})
+		case "im.group.sidebar.replace":
+			_, err = client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+		case "im.group.tab.create":
+			_, err = client.Bot.IM.Group.AddChatTab(ctx, botim.AddChatTabRequest{ChatID: created.GroupID, TabName: "SDK smoke", TabLink: "https://example.com/infoflow-sdk-smoke"})
+		case "im.group.members.remove":
+			_, err = client.Bot.IM.Group.RemoveMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
+		case "im.group.leave.secondary":
+			_, err = client.Bot.IM.Group.Quit(ctx, group)
+		case "im.group.disband.cleanup":
+			_, err = client.Bot.IM.Group.Disband(ctx, botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+			if err == nil {
+				leaseOpen = false
+				r.CleanupStatus = "completed"
+			}
+		default:
+			return errors.New("unsupported isolated group case")
+		}
+		return err
+	}
+	if err := invoke(); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_"+strings.ReplaceAll(c.CaseID, ".", "_"), err)
+	} else {
+		r.Status, r.Evidence = "passed", evidence("sdk_public_"+strings.ReplaceAll(c.CaseID, ".", "_"), "redacted_success")
+	}
+	r.Evidence["disposable_group_created"] = true
+	r.Evidence["disposable_group_id_persisted"] = false
+	r.Evidence["lease_attempt_count"] = leaseAttempts
+	r.Evidence["single_case_operation"] = true
+	return r
 }
 
 var fullGroupRoutes = []string{
