@@ -91,6 +91,25 @@ type MenuVisibility struct {
 	MainMenuKeys  []string `json:"mainMenuKeys,omitempty"`
 	SubMenuKeys   []string `json:"subMenuKeys,omitempty"`
 }
+
+// MarshalJSON keeps menu arrays aligned with the Node SDK, which always sends
+// both fields as arrays even when the caller leaves them unset.
+func (m MenuVisibility) MarshalJSON() ([]byte, error) {
+	mainMenuKeys := m.MainMenuKeys
+	if mainMenuKeys == nil {
+		mainMenuKeys = []string{}
+	}
+	subMenuKeys := m.SubMenuKeys
+	if subMenuKeys == nil {
+		subMenuKeys = []string{}
+	}
+	return json.Marshal(struct {
+		OperationType string   `json:"operationType"`
+		MainMenuKeys  []string `json:"mainMenuKeys"`
+		SubMenuKeys   []string `json:"subMenuKeys"`
+	}{m.OperationType, mainMenuKeys, subMenuKeys})
+}
+
 type UpdateMenuVisibilityRequest struct {
 	GroupID     int64          `json:"groupId"`
 	CustomMenus MenuVisibility `json:"customMenus"`

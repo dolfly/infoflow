@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,14 +53,15 @@ type smokeCase struct {
 }
 
 type result struct {
-	SchemaVersion int            `json:"schema_version"`
-	RunID         string         `json:"run_id"`
-	Language      string         `json:"language"`
-	CaseID        string         `json:"case_id"`
-	RouteID       string         `json:"route_id"`
-	Status        string         `json:"status"`
-	CleanupStatus string         `json:"cleanup_status"`
-	Evidence      map[string]any `json:"evidence"`
+	SchemaVersion int               `json:"schema_version"`
+	RunID         string            `json:"run_id"`
+	Language      string            `json:"language"`
+	CaseID        string            `json:"case_id"`
+	RouteID       string            `json:"route_id"`
+	Status        string            `json:"status"`
+	CleanupStatus string            `json:"cleanup_status"`
+	Evidence      map[string]any    `json:"evidence"`
+	Handoff       map[string]string `json:"handoff,omitempty"`
 }
 
 type environment struct {
@@ -75,6 +77,9 @@ type environment struct {
 	secondaryAppSecret          string
 	secondaryAgentID            int64
 	groupID                     int64
+	sharedGroupID               int64
+	sharedGroupMode             bool
+	diagnosticDir               string
 	historyGroup                int64
 	runID                       string
 	interval                    time.Duration
@@ -113,7 +118,6 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	if c.CaseID == "" || c.RouteID == "" {
 		return errors.New("case_id and route_id are required")
 	}
-
 	// Do not inspect credentials unless the explicit live gate is open.
 	if getenv("INFOFLOW_RUN_SAFE_ONLINE_SMOKE") != "1" {
 		return write(output, baseResult(c, getenv("INFOFLOW_SMOKE_RUN_ID"), "blocked", cleanupFor(c.CaseID), "gate_required"))
@@ -294,9 +298,9 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		}
 		if c.CaseID == "robot.group.lifecycle.full" {
 			r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
-		} else if c.CaseID == "im.group.managers.set" {
+		} else if c.CaseID == "im.group.managers.set" && !env.sharedGroupMode {
 			r = runManagerSetProbe(ctx, client, env, c, now, sleep)
-		} else if c.CaseID == "im.group.leave.secondary" {
+		} else if c.CaseID == "im.group.leave.secondary" && !env.sharedGroupMode {
 			if env.secondaryAppKey == "" || env.secondaryAppSecret == "" || env.secondaryAgentID <= 0 || env.secondaryAgentID == env.agentID {
 				r.Evidence = evidence("sdk_public_im_group_leave_secondary", "missing_distinct_secondary_robot_identity")
 				break
@@ -1193,6 +1197,9 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	if env.groupID == 0 {
 		env.groupID = positiveID(getenv("INFOFLOW_TEST_GROUP"))
 	}
+	env.sharedGroupID = positiveID(getenv("INFOFLOW_SMOKE_SHARED_GROUP_ID"))
+	env.sharedGroupMode = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SHARED_GROUP")) == "1"
+	env.diagnosticDir = strings.TrimSpace(getenv("INFOFLOW_SMOKE_DIAGNOSTIC_DIR"))
 	env.historyGroup = positiveID(getenv("INFOFLOW_HISTORY_GROUP_ID"))
 	if env.historyGroup == 0 {
 		env.historyGroup = env.groupID
@@ -3095,6 +3102,65 @@ func rawMembersContainAgent(raw json.RawMessage, expected int64) bool {
 	return visit(root)
 }
 
+func rawGroupInfoContainsAdminAgent(raw json.RawMessage, expected int64) bool {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if strings.EqualFold(key, "adminAgentList") && rawAgentListContains(child, expected) {
+					return true
+				}
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
+func rawAgentListContains(value any, expected int64) bool {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			if strings.EqualFold(key, "agentId") {
+				switch candidate := child.(type) {
+				case float64:
+					if int64(candidate) == expected {
+						return true
+					}
+				case string:
+					if parsed, err := strconv.ParseInt(strings.TrimSpace(candidate), 10, 64); err == nil && parsed == expected {
+						return true
+					}
+				}
+			}
+			if rawAgentListContains(child, expected) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if rawAgentListContains(child, expected) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func waitForGroupReady(ctx context.Context, client *infoflow.Client, groupID int64, interval time.Duration, sleep func(time.Duration)) (int, error) {
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -3291,47 +3357,75 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 	if env.agentID <= 0 {
 		return r
 	}
-	if c.CaseID == "im.group.leave.secondary" {
+	sharedMode := env.sharedGroupMode
+	if sharedMode && env.sharedGroupID == 0 && c.CaseID != "im.group.create" {
+		r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_shared_group_id")
+		return r
+	}
+	if sharedMode && c.CaseID == "im.group.create" && (env.secondaryAgentID <= 0 || env.secondaryAppKey == "" || env.secondaryAppSecret == "") {
+		r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_distinct_secondary_robot_identity")
+		return r
+	}
+	if c.CaseID == "im.group.leave.secondary" && !sharedMode {
 		r.Evidence = evidence("sdk_public_im_group_leave_secondary", "missing_secondary_bot_identity")
 		return r
 	}
 	var created botim.CreateGroupResult
+	var createRequest botim.CreateGroupRequest
 	var err error
 	leaseAttempts := 0
-	for leaseAttempts < 3 {
-		leaseAttempts++
-		created, err = client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
-			GroupName: safeMessage("isolated-group-case", now()), GroupOwner: env.groupOwner,
-			MemberList:    []string{env.groupOwner},
-			FriendlyLevel: 3, SearchAbility: 0,
-		})
-		if err != nil {
-			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
-			return r
+	if sharedMode && env.sharedGroupID > 0 {
+		created.GroupID = env.sharedGroupID
+	} else {
+		maxLeaseAttempts := 3
+		if sharedMode {
+			maxLeaseAttempts = 1
 		}
-		robotRejected := false
-		for _, id := range created.FailRobotIDs {
-			if id == env.agentID {
-				robotRejected = true
+		for leaseAttempts < maxLeaseAttempts {
+			leaseAttempts++
+			robots := []int64(nil)
+			robotManagers := []int64(nil)
+			if sharedMode && env.secondaryAgentID > 0 {
+				robots = []int64{env.agentID, env.secondaryAgentID}
+				robotManagers = []int64{env.agentID}
+			}
+			createRequest = botim.CreateGroupRequest{
+				GroupName: safeMessage("isolated-group-case", now()), GroupOwner: env.groupOwner,
+				MemberList: []string{env.groupOwner}, RobotList: robots, RobotManagers: robotManagers,
+				FriendlyLevel: 3, SearchAbility: 0,
+			}
+			created, err = client.Bot.IM.Group.Create(ctx, createRequest)
+			if err != nil {
+				r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+				return r
+			}
+			robotRejected := false
+			for _, id := range created.FailRobotIDs {
+				if id == env.agentID {
+					robotRejected = true
+					break
+				}
+			}
+			if !robotRejected {
 				break
 			}
+			sleep(env.interval)
+			if _, cleanupErr := client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner}); cleanupErr != nil {
+				r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_rejected_lease_disband", cleanupErr)
+				return r
+			}
+			created = botim.CreateGroupResult{}
+			sleep(env.interval)
 		}
-		if !robotRejected {
-			break
-		}
-		sleep(env.interval)
-		if _, cleanupErr := client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner}); cleanupErr != nil {
-			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_rejected_lease_disband", cleanupErr)
+		if created.GroupID <= 0 {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", evidence("sdk_public_group_create", "robot_admission_rejected_after_bounded_retries")
 			return r
 		}
-		created = botim.CreateGroupResult{}
-		sleep(env.interval)
-	}
-	if created.GroupID <= 0 {
-		r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", evidence("sdk_public_group_create", "robot_admission_rejected_after_bounded_retries")
-		return r
 	}
 	leaseOpen := true
+	if sharedMode && c.CaseID != "im.group.disband.cleanup" {
+		leaseOpen = false
+	}
 	authEnabled := false
 	r.CleanupStatus = "pending_final_disband"
 	defer func() {
@@ -3378,6 +3472,22 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 			r.Evidence["classification"] = "state_restore_failed_but_disband_completed"
 		}
 	}()
+	if sharedMode && c.CaseID == "im.group.create" {
+		groupInfo, memberErr := client.Bot.IM.Group.GetInfo(ctx, botim.GroupIDRequest{GroupID: created.GroupID})
+		if memberErr != nil {
+			writeGroupAdminPreconditionDiagnostic(c, env, created.GroupID, created.FailRobotIDs, created.RawJSON(), createRequest, memberErr)
+			leaseOpen = true
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_primary_manager_verify", memberErr)
+			return r
+		}
+		if !rawGroupInfoContainsAdminAgent(groupInfo.RawJSON(), env.agentID) {
+			err = errors.New("primary robot administrator verification failed")
+			writeGroupAdminPreconditionDiagnostic(c, env, created.GroupID, created.FailRobotIDs, created.RawJSON(), createRequest, err)
+			leaseOpen = true
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_primary_manager_verify", err)
+			return r
+		}
+	}
 
 	sleep(env.interval)
 	group := botim.GroupIDRequest{GroupID: created.GroupID}
@@ -3436,6 +3546,22 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 				sleep(env.interval)
 				_, err = client.Bot.IM.Group.RemoveMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
 			}
+		case "im.group.leave.secondary":
+			secondary, clientErr := infoflow.NewClient(infoflow.Config{
+				AppKey: env.secondaryAppKey, AppSecret: env.secondaryAppSecret,
+				HTTPClient: throttledHTTPClient(env.interval),
+			})
+			if clientErr != nil {
+				return clientErr
+			}
+			members, listErr := client.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+			if listErr != nil {
+				return listErr
+			}
+			if !rawMembersContainAgent(members.RawJSON(), env.agentID) || !rawMembersContainAgent(members.RawJSON(), env.secondaryAgentID) {
+				return errors.New("secondary robot membership precondition failed")
+			}
+			_, err = secondary.Bot.IM.Group.Quit(ctx, botim.GroupIDRequest{GroupID: created.GroupID})
 		case "im.group.disband.cleanup":
 			_, err = client.Bot.IM.Group.Disband(ctx, botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
 			if err == nil {
@@ -3448,14 +3574,26 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 		return err
 	}
 	if err := invoke(); err != nil {
+		if c.CaseID == "im.group.menu-visibility.set" {
+			writeMenuVisibilityDiagnostic(c, env, created.GroupID, "show", nonEmptyString(env.menuMainKey), err)
+		} else {
+			writeGroupDebugDiagnostic(c, env, created.GroupID, err)
+		}
 		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_"+strings.ReplaceAll(c.CaseID, ".", "_"), err)
+		if sharedMode && c.CaseID != "im.group.disband.cleanup" {
+			leaseOpen = true
+		}
 	} else {
 		r.Status, r.Evidence = "passed", evidence("sdk_public_"+strings.ReplaceAll(c.CaseID, ".", "_"), "redacted_success")
 	}
 	r.Evidence["disposable_group_created"] = true
 	r.Evidence["disposable_group_id_persisted"] = false
 	r.Evidence["lease_attempt_count"] = leaseAttempts
-	r.Evidence["single_case_operation"] = true
+	r.Evidence["single_case_operation"] = !sharedMode
+	if sharedMode && c.CaseID != "im.group.disband.cleanup" && r.Status == "passed" {
+		r.CleanupStatus = "pending_shared_group_cleanup"
+		r.Handoff = map[string]string{"group_id": strconv.FormatInt(created.GroupID, 10)}
+	}
 	return r
 }
 
@@ -4090,6 +4228,7 @@ func (t *serialRoundTripper) RoundTrip(request *http.Request) (*http.Response, e
 func baseResult(c smokeCase, runID, status, cleanup, reason string) result {
 	return result{SchemaVersion: 1, RunID: runID, Language: "go", CaseID: c.CaseID, RouteID: c.RouteID, Status: status, CleanupStatus: cleanup, Evidence: evidence("adapter", reason)}
 }
+
 func evidence(method, classification string) map[string]any {
 	return map[string]any{"method": method, "classification": classification, "sensitive_values_redacted": true}
 }
@@ -4104,6 +4243,98 @@ func failureEvidence(method string, err error) map[string]any {
 		"diagnostics":               diagnostics,
 		"sensitive_values_redacted": true,
 	}
+}
+
+func writeGroupDebugDiagnostic(c smokeCase, env environment, groupID int64, err error) {
+	directory := env.diagnosticDir
+	if directory == "" {
+		return
+	}
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request":       map[string]any{"case_id": c.CaseID, "group_id": groupID},
+		"response":      json.RawMessage(diagnosticErrorRaw(err)),
+		"response_meta": platformDiagnosticEvidence(err), "sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".json"
+	_ = os.WriteFile(filepath.Join(directory, name), append(data, '\n'), 0o600)
+}
+
+func writeGroupAdminPreconditionDiagnostic(c smokeCase, env environment, groupID int64, failRobotIDs []int64, rawCreateResponse json.RawMessage, request botim.CreateGroupRequest, err error) {
+	directory := env.diagnosticDir
+	if directory == "" {
+		return
+	}
+	requestJSON, marshalErr := json.Marshal(request)
+	if marshalErr != nil {
+		return
+	}
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request": map[string]any{
+			"group_id_present": groupID > 0, "create_request_shape": redactedJSONShape(requestJSON),
+		},
+		"create_response_shape": redactedJSONShape(rawCreateResponse),
+		"decoded_create_result": map[string]any{
+			"group_id_present":       groupID > 0,
+			"fail_robot_count":       len(failRobotIDs),
+			"fail_robot_ids_present": failRobotIDs != nil,
+		},
+		"response_shape":            redactedJSONShape(diagnosticErrorRaw(err)),
+		"response_meta":             platformDiagnosticEvidence(err),
+		"sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".admin-precondition.json"
+	_ = os.WriteFile(filepath.Join(directory, name), append(data, '\n'), 0o600)
+}
+
+func writeMenuVisibilityDiagnostic(c smokeCase, env environment, groupID int64, operationType string, mainMenuKeys []string, err error) {
+	directory := env.diagnosticDir
+	if directory == "" {
+		return
+	}
+	keyHash := sha256.Sum256([]byte(strings.Join(mainMenuKeys, "\x00")))
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request": map[string]any{
+			"group_id": groupID,
+			"customMenus": map[string]any{
+				"operationType":        operationType,
+				"mainMenuKeys_present": len(mainMenuKeys) > 0,
+				"mainMenuKeys_count":   len(mainMenuKeys),
+				"mainMenuKeys_sha256":  fmt.Sprintf("%x", keyHash),
+			},
+		},
+		"response_shape":            redactedJSONShape(diagnosticErrorRaw(err)),
+		"response_meta":             platformDiagnosticEvidence(err),
+		"sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".json"
+	_ = os.WriteFile(filepath.Join(directory, name), append(data, '\n'), 0o600)
 }
 
 // createDiagnosticEvidence is deliberately closed-schema: it reads an error

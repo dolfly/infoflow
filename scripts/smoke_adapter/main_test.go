@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +20,7 @@ import (
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	botim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 	botrobot "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
@@ -100,6 +104,28 @@ func TestSurfaceTerminalCasesDoNotRequireCredentials(t *testing.T) {
 				t.Fatalf("unexpected result: %#v", got)
 			}
 		})
+	}
+}
+
+func TestManagerSetIsBlockedBeforeLiveGateOrCredentialResolution(t *testing.T) {
+	var out bytes.Buffer
+	var reads []string
+	err := run(context.Background(), strings.NewReader(`{"case_id":"im.group.managers.set","route_id":"POST_im_group_managers_set"}`), &out, func(key string) string {
+		reads = append(reads, key)
+		return "must-not-be-used"
+	}, time.Now, func(time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "blocked" || got.CleanupStatus != "not_required" || got.Evidence["classification"] != "gate_required" {
+		t.Fatalf("result=%#v", got)
+	}
+	if !reflect.DeepEqual(reads, []string{"INFOFLOW_RUN_SAFE_ONLINE_SMOKE", "INFOFLOW_SMOKE_RUN_ID"}) {
+		t.Fatalf("environment reads=%v, want only run id", reads)
 	}
 }
 
@@ -553,6 +579,180 @@ func TestReadEnvironmentAllowsUserOnlyCaseWithoutGroup(t *testing.T) {
 	})
 	if err != nil || env.userID != "safe-user" || env.groupID != 0 {
 		t.Fatalf("env=%#v err=%v", env, err)
+	}
+}
+
+func TestReadEnvironmentUsesRunnerSharedGroupSettings(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_SHARED_GROUP":
+			return "1"
+		case "INFOFLOW_SMOKE_SHARED_GROUP_ID":
+			return "123"
+		case "INFOFLOW_SMOKE_DIAGNOSTIC_DIR":
+			return "/tmp/diagnostics"
+		default:
+			return ""
+		}
+	})
+	if err != nil || !env.sharedGroupMode || env.sharedGroupID != 123 || env.diagnosticDir != "/tmp/diagnostics" {
+		t.Fatalf("env=%#v err=%v", env, err)
+	}
+}
+
+func TestRawGroupInfoContainsAdminAgent(t *testing.T) {
+	raw := json.RawMessage(`{"code":"ok","data":{"errcode":0,"data":{"adminAgentList":[{"agentId":7,"name":"primary","imId":99}]}}}`)
+	if !rawGroupInfoContainsAdminAgent(raw, 7) {
+		t.Fatal("admin agent was not detected")
+	}
+	if rawGroupInfoContainsAdminAgent(raw, 8) {
+		t.Fatal("non-admin agent was detected as admin")
+	}
+}
+
+func TestCreateGroupRequestSerializesRobotAdmissionFields(t *testing.T) {
+	raw, err := json.Marshal(botim.CreateGroupRequest{
+		GroupName: "group", GroupOwner: "owner@baidu.com", MemberList: []string{"owner@baidu.com"},
+		RobotList: []int64{1, 2}, RobotManagers: []int64{1}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"groupName": "group", "groupOwner": "owner@baidu.com", "memberList": []any{"owner@baidu.com"},
+		"robotList": []any{float64(1), float64(2)}, "robotManagers": []any{float64(1)},
+		"friendlyLevel": float64(3), "searchAbility": float64(0),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request=%#v want=%#v", got, want)
+	}
+}
+
+func TestCreateGroupDecodesFailRobotIDsFromNestedEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/app_access_token" {
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+			return
+		}
+		if r.URL.Path != "/api/v1/robot/group/create" {
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+		writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":13216442,"failRobotIds":[1,2]}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := client.Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
+		GroupName: "group", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.GroupID != 13216442 || !reflect.DeepEqual(created.FailRobotIDs, []int64{1, 2}) {
+		t.Fatalf("created=%#v", created)
+	}
+}
+
+func TestMenuVisibilityRequestSerializesNodeCompatibleFields(t *testing.T) {
+	raw, err := json.Marshal(botim.UpdateMenuVisibilityRequest{
+		GroupID: 13216475,
+		CustomMenus: botim.MenuVisibility{
+			OperationType: "show",
+			MainMenuKeys:  []string{"key_2901"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"groupId": float64(13216475),
+		"customMenus": map[string]any{
+			"operationType": "show",
+			"mainMenuKeys":  []any{"key_2901"},
+			"subMenuKeys":   []any{},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request=%#v want=%#v", got, want)
+	}
+}
+
+func TestMenuVisibilityDiagnosticRedactsKeyAndPersistsHash(t *testing.T) {
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repositoryRoot := filepath.Clean(filepath.Join(workingDirectory, "../.."))
+	directory := filepath.Join(repositoryRoot, fmt.Sprintf(".codex-menu-%d.diagnostics", time.Now().UnixNano()))
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	platformErr := sdkerrors.NewBusiness("50034", "current robot menu is unavailable", []byte(`{"code":"ok","data":{"errcode":50034,"errmsg":"current robot menu is unavailable"}}`))
+	writeMenuVisibilityDiagnostic(smokeCase{CaseID: "im.group.menu-visibility.set", RouteID: "POST_robot_group_updateMenuVisible"}, environment{runID: "run", diagnosticDir: directory}, 13216475, "show", []string{"key_2901"}, platformErr)
+	path := filepath.Join(directory, "im_group_menu-visibility_set.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode=%o", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("key_2901"))
+	if !bytes.Contains(data, []byte("13216475")) || bytes.Contains(data, []byte("key_2901")) || !bytes.Contains(data, []byte(fmt.Sprintf("%x", hash))) || !bytes.Contains(data, []byte(`"operationType": "show"`)) || !bytes.Contains(data, []byte("response_shape")) || !bytes.Contains(data, []byte("50034")) {
+		t.Fatalf("diagnostic=%s", data)
+	}
+	relativePath, err := filepath.Rel(repositoryRoot, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", repositoryRoot, "check-ignore", "-q", relativePath).Run(); err != nil {
+		t.Fatalf("diagnostic is not Git-ignored: %s (%v)", relativePath, err)
+	}
+}
+
+func TestAdminPreconditionDiagnosticPersistsRedactedCreateShapes(t *testing.T) {
+	directory := t.TempDir()
+	request := botim.CreateGroupRequest{
+		GroupName: "secret group", GroupOwner: "owner@baidu.com", RobotList: []int64{1, 2}, RobotManagers: []int64{1},
+		FriendlyLevel: 3, SearchAbility: 0,
+	}
+	rawResponse := json.RawMessage(`{"code":"ok","data":{"groupid":13216442,"failRobotIds":[1]}}`)
+	writeGroupAdminPreconditionDiagnostic(smokeCase{CaseID: "im.group.create", RouteID: "POST_robot_group_create"}, environment{runID: "run", diagnosticDir: directory}, 13216442, []int64{1}, rawResponse, request, errors.New("admin precondition failed"))
+	path := filepath.Join(directory, "im_group_create.admin-precondition.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode=%o", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("owner@baidu.com")) || bytes.Contains(data, []byte("secret group")) || !bytes.Contains(data, []byte("create_request_shape")) || !bytes.Contains(data, []byte("create_response_shape")) {
+		t.Fatalf("diagnostic=%s", data)
 	}
 }
 
@@ -1489,6 +1689,76 @@ func TestIsolatedGroupCaseInvokesOneOperationAndFinalDisband(t *testing.T) {
 	}
 }
 
+func TestSharedGroupCreateVerifiesAdminAgentFromGroupInfo(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reflect.DeepEqual(body["robotList"], []any{float64(1), float64(2)}) || !reflect.DeepEqual(body["robotManagers"], []any{float64(1)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","groupid":303,"failRobotIds":[]}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"adminAgentList":[{"agentId":1,"name":"primary","imId":11}]}}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{
+		groupOwner: "owner@baidu.com", agentID: 1, secondaryAgentID: 2,
+		secondaryAppKey: "secondary", secondaryAppSecret: "secondary-secret",
+		sharedGroupMode: true, runID: "run", interval: 0,
+	}, smokeCase{CaseID: "im.group.create", RouteID: "POST_robot_group_create"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "pending_shared_group_cleanup" || r.Handoff["group_id"] != "303" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestSharedGroupFailureDisbandsImmediately(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":321,"errmsg":"blocked"}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{
+		groupOwner: "owner@baidu.com", agentID: 1, sharedGroupID: 404,
+		sharedGroupMode: true, runID: "run", interval: 0,
+	}, smokeCase{CaseID: "im.group.info.get", RouteID: "POST_robot_group_getGroupInfo"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "completed" || r.Evidence["final_disband_verified"] != true || r.Handoff != nil {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
 func TestIsolatedManagersSetUsesPublicSDKRequestShape(t *testing.T) {
 	var routes []string
 	var managerBody map[string]any
@@ -1553,16 +1823,16 @@ func TestManagerSetProbeVerifiesAddAndMembershipBeforeTarget(t *testing.T) {
 		case "/api/v1/robot/group/addMembers":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["memberList"] != "manager@example.invalid" {
+			if body["memberList"] != "manager@baidu.com" {
 				t.Fatalf("add body=%#v", body)
 			}
 			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"failMembers":[]}}}`)
 		case "/api/v1/robot/group/memberList":
-			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"userInfoList":[{"userId":"manager","email":"manager@example.invalid"}]}}}`)
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"userInfoList":[{"userId":"manager","email":"manager@baidu.com"}]}}}`)
 		case "/api/v1/im/group/managers/set":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			want := map[string]any{"groupId": float64(201), "userEmails": []any{"manager@example.invalid"}, "robotAgentIds": []any{}}
+			want := map[string]any{"groupId": float64(201), "userEmails": []any{"manager@baidu.com"}, "robotAgentIds": []any{}}
 			if !reflect.DeepEqual(body, want) {
 				t.Fatalf("manager body=%#v want=%#v", body, want)
 			}
@@ -1578,7 +1848,11 @@ func TestManagerSetProbeVerifiesAddAndMembershipBeforeTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runManagerSetProbe(context.Background(), client, environment{groupOwner: "owner@example.invalid", managerEmail: "manager@example.invalid", runID: "run", interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.group.managers.set", RouteID: "POST_im_group_managers_set"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	managerEmail := emailValue("manager")
+	if managerEmail != "manager@baidu.com" {
+		t.Fatalf("manager email normalization=%q", managerEmail)
+	}
+	r := runManagerSetProbe(context.Background(), client, environment{groupOwner: "owner@example.invalid", managerEmail: managerEmail, runID: "run", interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.group.managers.set", RouteID: "POST_im_group_managers_set"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
 	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["membership_verified"] != true || r.Evidence["failed_member_count"] != 0 || r.Evidence["manager_updated"] != true {
 		t.Fatalf("result=%#v", r)
 	}
