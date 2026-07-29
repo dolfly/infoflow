@@ -192,9 +192,9 @@ raw, err := client.Bot.IM.Message.CreateStreamingCard(ctx, json.RawMessage(`{"co
 | `GetInfo` | `GetInfo(ctx context.Context, r im.GroupIDRequest) (im.RawResult, error)` | `POST /robot/group/getGroupInfo`；`{"groupId":1001}` | 返回原始 envelope；`GroupID` 必填。 |
 | `Members` | `Members(ctx context.Context, r im.MemberListRequest) (im.RawResult, error)` | `POST /robot/group/memberList`；包含 `groupId`，可选 `recallType` | `GroupID` 必填；返回成员原始 JSON。 |
 | `AddMembers` | `AddMembers(ctx context.Context, r im.MembersRequest) (im.RawResult, error)` | `POST /robot/group/addMembers`；包含 `groupId`、`memberList`、`agentIdList` | `GroupID` 和至少一种成员列表必填。 |
-| `RemoveMembers` | `RemoveMembers(ctx context.Context, r im.MembersRequest) (im.RawResult, error)` | `POST /robot/group/removeMembers`；字段同 `AddMembers` | 同上。 |
+| `RemoveMembers` | `RemoveMembers(ctx context.Context, r im.MembersRequest) (im.RawResult, error)` | `POST /robot/group/removeMembers`；字段同 `AddMembers` | 只校验 `GroupID`；是否至少提供成员列表由平台处理。 |
 | `UpdateName` | `UpdateName(ctx context.Context, r im.UpdateGroupNameRequest) (im.RawResult, error)` | `POST /robot/group/updateName`；`{"groupId":1001,"name":"新名称"}` | `GroupID`、`Name` 必填。 |
-| `UpdateBulletin` | `UpdateBulletin(ctx context.Context, r im.UpdateBulletinRequest) (im.RawResult, error)` | `POST /robot/group/updateBulletin`；包含 `groupId`、`bulletin` | `GroupID`、`Bulletin` 必填。 |
+| `UpdateBulletin` | `UpdateBulletin(ctx context.Context, r im.UpdateBulletinRequest) (im.RawResult, error)` | `POST /robot/group/updateBulletin`；包含 `groupId`、`bulletin` | SDK 只校验 `GroupID`；`Bulletin` 空值也会发送，由平台解释。 |
 | `SetSidebar` | `SetSidebar(ctx context.Context, r im.SidebarRequest) (im.RawResult, error)` | `PUT /im/group/sidebar`；包含 `groupId`、`sidebarLink`、`autoOpen`、`customSidebar` | `GroupID` 必填。 |
 | `AddChatTab` | `AddChatTab(ctx context.Context, r im.AddChatTabRequest) (im.RawResult, error)` | `POST /robot/group/addChatTab`；包含 `chatId`、`tabName`、`tabLink` | `ChatID`、`TabName`、`TabLink` 必填。 |
 | `UpdateMenuVisible` | `UpdateMenuVisible(ctx context.Context, r im.UpdateMenuVisibilityRequest) (im.RawResult, error)` | `POST /robot/group/updateMenuVisible`；包含 `groupId` 和 `customMenus:{"operationType":"show|hide","mainMenuKeys":[],"subMenuKeys":[]}` | `GroupID` 必填，`OperationType` 必须为 `show` 或 `hide`。 |
@@ -203,7 +203,7 @@ raw, err := client.Bot.IM.Message.CreateStreamingCard(ctx, json.RawMessage(`{"co
 | `SetManagers` | `SetManagers(ctx context.Context, r im.SetManagersRequest) (im.RawResult, error)` | `POST /im/group/managers/set`；包含 `groupId`、`userEmails`、`robotAgentIds`，两个数组都会发送 | `GroupID` 必填，管理员总数为 1 到 19。 |
 | `ModifyUserRemark` | `ModifyUserRemark(ctx context.Context, r im.ModifyUserRemarkRequest) (im.RawResult, error)` | `POST /im/group/modifyUserRemark`；包含 `toUserId`、`groupId`、`remark`，邮箱会先拼接为 UUAP 前缀 | 群、用户标识和备注必填。 |
 
-群变更都会校验 `context`、正数 ID 和源码声明的必填字段；平台非成功 envelope 为 `BusinessError`，无法解析为 `MalformedResponseError`。`RawResult.RawJSON()` 返回防御性拷贝。最小示例：
+群变更都会校验 `context`、正数 ID 和源码声明的必填字段；其中 `RemoveMembers` 不在 SDK 侧强制成员列表，`UpdateBulletin` 不在 SDK 侧强制公告非空。平台非成功 envelope 为 `BusinessError`，无法解析为 `MalformedResponseError`。`RawResult.RawJSON()` 返回防御性拷贝。最小示例：
 
 ```go
 result, err := client.Bot.IM.Group.GetInfo(ctx, im.GroupIDRequest{GroupID: 1001})
@@ -230,13 +230,13 @@ fmt.Println(following, err)
 
 ### 菜单
 
-- `Get(ctx context.Context) (robot.MenuDefinitionResult, error)`：读取菜单；`GET /robot/menu/get`，无请求体；返回 `Menus []MenuItem`，典型 `{"errcode":0,"menus":[{"name":"帮助","action":{"dataType":"event","eventkey":"help"}}]}`。
-- `Update(ctx context.Context, menus []robot.MenuItem) (robot.MenuUpdateResult, error)`：替换完整菜单；`POST /robot/menu/update`，JSON `{"menus":[...]}`；顶层至少 1 项、最多 20 项，子菜单最多 10 项，每项必须有名称且不能同时缺少 action 和 subMenus。
+- `Get(ctx context.Context) (robot.MenuDefinitionResult, error)`：读取菜单；`GET /robot/menu/get`，无请求体；返回 `Menus []MenuItem`，典型 `{"errcode":0,"menus":[{"name":"帮助","action":{"dataType":"push"}}]}`。
+- `Update(ctx context.Context, menus []robot.MenuItem) (robot.MenuUpdateResult, error)`：替换完整菜单；`POST /robot/menu/update`，JSON `{"menus":[...]}`；顶层至少 1 项、最多 20 项，子菜单最多 10 项且最多两层；叶子必须有 action，父项不能同时有 action 和 subMenus。
 
-`MenuItem` 的 `Action` 由 `DataType`、可选 `EventKey` 和 `MenuLinkConfig` 组成；链接配置字段为 `pcUrl`、`pcBrowser`、`mobileUrl`、`mobileOpenType`、可选 `width`/`height`。非法菜单为 `ConfigError`，非零 `errcode` 为 `BusinessError`。
+`MenuItem` 的 `Action.DataType` 只能是 `push` 或 `url`；`url` 必须提供非空 `PCURL`、`MobileURL`，`PCBrowser` 为 0-2，`MobileOpenType` 为 0-1。链接配置字段为 `pcUrl`、`pcBrowser`、`mobileUrl`、`mobileOpenType`、可选 `width`/`height`。非法菜单为 `ConfigError`，非零 `errcode` 为 `BusinessError`。
 
 ```go
-result, err := client.Bot.IM.Menu.Update(ctx, []robot.MenuItem{{Name: "帮助", Action: &robot.MenuAction{DataType: "event", EventKey: "help"}}})
+result, err := client.Bot.IM.Menu.Update(ctx, []robot.MenuItem{{Name: "帮助", Action: &robot.MenuAction{DataType: "push"}}})
 ```
 
 ### UpdateCallbackURL
@@ -283,7 +283,7 @@ if err := client.Bot.Events.On("group.text", handler); err != nil { log.Fatal(er
 - `Service.NewReceiver(options webhook.Options) (*webhook.Receiver, error)`：同上，但自动使用 `client.Bot.Events` 和 Client 的诊断配置。
 - `Receiver.Handle(ctx context.Context, request webhook.Request) webhook.Response`：处理原始 HTTP 请求；`Request.Body` 必须是网络收到的完整字节，不能先由框架解析。支持 `application/x-www-form-urlencoded` 和 `text/plain`，返回 `Status` 与 `Body`，失败时可能返回 400、413 或 503。
 - `Receiver.Dispatcher() *events.Dispatcher`：取得共享 dispatcher，不联网。
-- `Service.Register(ctx context.Context, registration webhook.Registration) (webhook.RegistrationResult, error)`：切换平台到 Webhook；`POST /imRobot/updateReCallUrl`，JSON `{"recallUrl":"https://example.test/callback","token":"token","encodingAesKey":"aes-key","receiveMsgState":1}`；要求绝对 HTTPS URL、Token 和 AES key 非空。
+- `Service.Register(ctx context.Context, registration webhook.Registration) (webhook.RegistrationResult, error)`：切换平台到 Webhook；`POST /imRobot/updateReCallUrl`，JSON `{"recallUrl":"https://example.test/callback","token":"token","encodingAesKey":"aes-key","receiveMsgState":1}`；要求 URL 是无用户名的绝对 HTTPS URL，Token 和 AES key 非空。`Registration` 没有 JSON tag，SDK 使用内部 wire struct 映射字段。
 
 注册成功返回 `RegistrationResult{Code, Message, LogID}`，原始 JSON 可用 `RawJSON()` 获取；业务失败为 `BusinessError`。接收器默认同步执行 callback，配置 `Executor` 时，若 `Submit` 返回 false 会返回 503，让平台重试。默认 body 上限 20 MiB、验签时间容差和去重 TTL 均为 5 分钟。
 
@@ -295,7 +295,7 @@ resp := receiver.Handle(ctx, webhook.Request{Method: http.MethodPost, Headers: h
 
 ## Bot WebSocket
 
-- `Service.NewSession(options websocket.SessionOptions) (*websocket.Session, error)`：校验并创建重连会话，不联网；默认由 Client 创建 endpoint allocator、dialer 和 WebSocket callback registrar。`Dispatcher` 可省略，自动使用共享事件分发器。
+- `Service.NewSession(options websocket.SessionOptions) (*websocket.Session, error)`：校验并创建重连会话，不联网；默认由 Client 创建 endpoint allocator、dialer 和 WebSocket callback registrar。`Dispatcher` 可省略，自动使用共享事件分发器。`websocket.NewSession` 是无 Client 的低层入口，要求调用方在 options 中提供 `Dispatcher`、`EndpointAllocator`、`Dialer` 和 `Registrar`（或关闭自动注册）。
 - `Service.Register(ctx context.Context, callbackToken string) error`：同步切换 WebSocket 回调模式；`POST /imRobot/updateReCallUrl`，JSON `{"enWebSocket":1,"receiveMsgState":1,"token":"32位小写十六进制"}`；callback token 必须正好 32 位小写十六进制。
 - `NewEndpointAllocator(options websocket.EndpointOptions) (websocket.EndpointAllocator, error)`：创建独立 endpoint 分配器，不联网；实际分配时 `POST https://<gateway>/open/ws/endpoint`，JSON `{"app_key":"...","app_secret":"..."}`，返回一次性 `Endpoint{URL, Config}`。不要持久化或打印 URL。
 - `Session.WaitRegistration(ctx context.Context) error`：等待自动注册结果；关闭自动注册时立即返回 nil。
@@ -304,7 +304,7 @@ resp := receiver.Handle(ctx, webhook.Request{Method: http.MethodPost, Headers: h
 - `Session.Disconnect(ctx context.Context) error`：主动断开当前 generation 并取消重连；之后可重新 Connect。
 - `Session.SendFrame(ctx context.Context, frame *websocket.Frame) error`：发送 protobuf frame；会复制 frame，必须已连接。
 - `Session.SendData(ctx context.Context, payload any) error`：把 payload JSON 编码为 DATA frame；必须已连接，payload 为 nil 时编码为 `{}`。
-- `EncodeFrame`/`DecodeFrame`：确定性 protobuf 编解码；`CloneFrame`：防御性复制；`EncodePayload`/`DecodePayload`：开放 JSON payload 编解码，解码大整数为 `json.Number`。
+- `EncodeFrame`/`DecodeFrame`：确定性 protobuf 编解码；`CloneFrame`：防御性复制；`EncodePayload`/`DecodePayload`：开放 JSON payload 编解码，解码大整数为 `json.Number`。`websocket.NewCoderDialer` 返回实现 `Dialer` 的传输适配器；`DialerFunc`、`EndpointAllocatorFunc`、`RegistrarFunc`、`SchedulerFunc` 是将函数适配为对应接口的 exported 类型。
 
 典型连接顺序如下；`AutoRegister` 默认 true，仍应等待注册结果后再宣告 ready：
 
@@ -370,6 +370,124 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 ```
 
 用户接口使用 UGate/Robot2C headers 和配置的独立 base URL；空 token、参数非法为 `ConfigError`，平台 envelope 的 `code`、嵌套业务码失败为 `BusinessError`，无法解析为 `MalformedResponseError`。涉及创建、更新、删除或发起会议的接口会改变真实资源，调用方应使用已获批准的目标并自行清理。
+
+## 公开请求与结果字段清单
+
+下面的清单以当前 Go exported facade、service 方法签名和实际 JSON/query 构造为准。标记为“否”的字段可以使用零值；`omitempty` 只表示零值可能不出现在 JSON 中，不改变服务端对业务必填字段的校验。
+
+### Bot IM 消息类型
+
+#### `im.SendUserMessageRequest`
+
+| 字段 | Go 类型 | 必填性与约束 | JSON/query 字段 |
+|-|-|-|-|
+| `ToUser` | `string` | 必填，不能全为空白 | `touser` |
+| `Type` | `string` | 必填；`text`、`md`、`image`、`richtext`、`news` | `msgtype` |
+| `Text` | `string` | `Type=text` 或 `md` 时必填；不能为空白 | 由 SDK 按类型嵌套为 `text.content` 或 `md.content`，不是直接字段 |
+| `Image` | `string` | `Type=image` 时必填；不能为空白 | `image.content` |
+| `RichText` | `[]im.RichTextNode` | `Type=richtext` 时非空；每个节点必须符合 `Type` 规则 | `richtext.content` |
+| `Articles` | `[]im.NewsArticle` | `Type=news` 时非空；每项 `Title`、`URL` 必填 | `news.articles` |
+| `Reply` | `[]im.UserReply` | 可选；每项字段按回复协议填写 | `reply` |
+
+`RichTextNode` 字段为 `Type string`（必填，`text` 或 `a`）、`Text string`（`text` 节点必填，JSON `text`）、`Href string`（`a` 节点必填，JSON `href`）、`Label string`（`a` 节点必填，JSON `label`）。`NewsArticle` 字段为 `Title string`（必填，`title`）、`Description string`（可选，`description`）、`URL string`（必填，`url`）、`PictureURL string`（可选，`picurl`）。`UserReply` 字段为 `Content string`（`content`）、`UID string`（`uid`）、`MessageID string`（`msgid`）、`MessageID2 string`（`msgid2`）；回复数组可选，服务端按消息类型解释字段。
+
+#### `im.SendGroupMessageRequest`
+
+| 字段 | Go 类型 | 必填性与约束 | JSON/query 字段 |
+|-|-|-|-|
+| `GroupID` | `int64` | 必填，必须大于 0 | `message.header.toid` |
+| `Type` | `string` | 必填；`TEXT`、`IMAGE`、`MD`（大小写不敏感） | `message.header.msgtype`，SDK 转为大写 |
+| `Body` | `[]im.GroupBody` | 必填且非空 | `message.body` |
+| `Reply` | `*im.GroupReply` | 可选；非 nil 才发送 | `message.reply` |
+| `ClientMessageID` | `int64` | 可选；0 由 SDK 生成，负数非法 | `message.header.clientmsgid` |
+
+`GroupBody` 字段为：`Type string`（必填，`TEXT`/`IMAGE`/`MD`/`LINK`/`AT`/`CMD`，JSON `type`）；`Content string`（TEXT/IMAGE/MD 时必填，`content`）；`Href string`（LINK 时必填，`href`）；`Label string`（可选，`label`）；`AtAll bool`（AT 可选，`atall`）；`AtUserIDs []string`（AT 可选，`atuserids`，最多 50）；`AtAgentIDs []int64`（AT 可选，`atagentids`，最多 10）；`CommandName string`（CMD 必填，`commandname`）；`TargetAgentID int64`（CMD 必填且大于 0，`targetAgentId`）。TEXT 最多 2000 个 Unicode 字符，MD 最多 2048 个。`GroupReply` 字段为 `MessageID string`（`messageid`）、`Preview string`（`preview`）、`IMID string`（`imid`）、`ReplyType string`（可选，`replytype`）。
+
+`SendToUserResult` 字段为 `MessageKey int64`（成功响应 `data.msgkey`，必有）和 `InvalidUser string`（失败用户标识，`data.invaliduser`，可为空）；`SendToGroupResult` 字段为 `MessageID int64`（`data.messageid`）、`MessageSequenceID int64`（`data.msgseqid`）、`CreatedAtMillis int64`（`data.ctime`），三者均要求成功响应存在。结果还提供 `RawJSON() json.RawMessage`，返回完整响应的防御性拷贝。
+
+#### 其他 `im.MessageService` 请求与结果
+
+| 类型 | 字段（Go 类型；必填/约束） | JSON/query 字段 |
+|-|-|-|
+| `ListGroupMessagesRequest` | `ReceiverID int64`（必填且大于 0）；`StartTime int64`、`EndTime int64`（必填，递增且窗口不超过 24h）；`SortType string`（可选，`asc`/`desc`）；`PageSize int`（可选，默认 20，最大 50）；`PageToken string`（可选） | query `receiverId`、`startTime`、`endTime`、`sortType`、`pageSize`、`pageToken` |
+| `GetMessageRequest` | `FromID string`、`ReceiverID int64`、`ReceiverType int`、`MessageID int64`（必填；`ReceiverType` 为 2 或 7）；`InnerMessageID/InnerFromID/InnerReceiverID int64`、`InnerReceiverType int`（可选，但必须全部填写或全部省略） | query `fromId`、`receiverId`、`receiverType`、`msgId`；内层为 `innerMsgId`、`innerMsgFromId`、`innerMsgReceiverId`、`innerMsgReceiverType` |
+| `RevokeUserMessageRequest` | `MessageKey string`（必填，`msgkey`）；`AgentID int64`（必填且大于 0，`agentid`） | JSON `msgkey`、`agentid` |
+| `RevokeGroupMessageRequest` | `GroupID int64`、`MessageID int64`、`MessageSequenceID int64`（均必填且大于 0） | JSON `groupId`、`messageid`、`msgseqid` |
+| `PinGroupMessageRequest` | `GroupID int64`、`MessageID int64`（必填且大于 0）；`Operation int`（必填，1=置顶，2=取消） | JSON `groupId`、`msgId`、`opType` |
+| `EmojiRequest` | `FromUID string`、`BaseMessageID string`（必填）；`ChatType int`（必填，2 或 7）；`ChatID int64`（可选，`chatId`）；`MessageID2`、`ReplyContent`、`ReplyDescription string`（添加表情时 `MessageID2`、`ReplyContent` 必填，其余可选） | JSON `fromUid`、`chatType`、`chatId`、`baseMsgId`、`msgId2`、`replyContent`、`replyDesc` |
+| `ListGroupMessagesResult` | `HasMore bool`（`data.hasMore`）；`PageToken string`（`data.pageToken`）；`Items []im.MessageItem`（`data.items`） | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |
+| `MessageItem` | `MessageType string`（`msgType`）；`SubType string`（`subType`）；`MessageID string`（`msgId`）；`Sender json.RawMessage`（`sender`，开放对象）；`SendTime int64`（`sendTime`）；`DeletedFlag int`（`deletedFlag`）；`Content json.RawMessage`（`content`，按消息类型展开）；`Ext json.RawMessage`（`ext`，开放对象） | JSON 字段见左列 |
+| `VoiceTranscriptionResult` | `Code string`（`data.code`）；`Content string`（`data.content`） | JSON 结果字段；另有 `RawJSON() json.RawMessage` |
+
+`CreateStreamingCard`、`UpdateUserStreamingCard`、`UpdateGroupStreamingCard` 的参数 `p json.RawMessage` 必须是合法 JSON；SDK 不展开其平台定义的嵌套结构，原样作为请求 body 发送并返回 `json.RawMessage`。这三个方法的参数不是 `map[string]any`，调用示例应使用 `json.RawMessage` 或 `json.Marshal` 的结果。
+
+### Bot IM 群请求与结果
+
+| 类型 | 字段（Go 类型；必填/约束） | JSON 字段 |
+|-|-|-|
+| `CreateGroupRequest` | `GroupName string`、`GroupOwner string`（必填且非空）；`MemberList []string`、`RobotList []int64`、`Managers []string`、`RobotManagers []int64`（可选）；`FriendlyLevel int`（必填，1-3）；`SearchAbility int`（必填，0-1）；`GroupSidebar *im.GroupSidebar`（可选） | `groupName`、`groupOwner`、`memberList`、`robotList`、`friendlyLevel`、`searchAbility`、`managers`、`robotManagers`、`groupSidebar` |
+| `GroupSidebar` | `AutoOpen int`（`autoOpen`）；`CustomSidebar int`（`customSidebar`）；`Link string`（`link`） | 嵌套于 `groupSidebar` |
+| `CreateGroupResult` | `GroupID int64`（`groupId`，成功时大于 0）；`FailMembers []string`（`failMembers`）；`FailRobotIDs []int64`（`failRobotIds`） | JSON result；另有 `RawJSON() json.RawMessage` |
+| `GroupIDRequest` | `GroupID int64`（必填且大于 0） | `groupId` |
+| `DisbandGroupRequest` | `GroupID int64`（必填且大于 0）；`GroupOwner string`（必填且非空） | `groupId`、`groupOwner` |
+| `MemberListRequest` | `GroupID int64`（必填且大于 0）；`RecallType int`（可选） | `groupId`、`recallType` |
+| `MembersRequest` | `GroupID int64`（必填且大于 0）；`MemberList string`、`AgentIDList string`（至少一个非空；平台约定为逗号分隔字符串） | `groupId`、`memberList`、`agentIdList` |
+| `UpdateGroupNameRequest` | `GroupID int64`（必填且大于 0）；`Name string`（必填且非空） | `groupId`、`name` |
+| `UpdateBulletinRequest` | `GroupID int64`（必填且大于 0）；`Bulletin string`（SDK 不强制非空） | `groupId`、`bulletin` |
+| `SidebarRequest` | `GroupID int64`（必填且大于 0）；`SidebarLink string`（由平台解释）；`AutoOpen int`、`CustomSidebar int`（可选平台开关） | `groupId`、`sidebarLink`、`autoOpen`、`customSidebar` |
+| `AddChatTabRequest` | `ChatID int64`（必填且大于 0）；`TabName string`、`TabLink string`（必填且非空） | `chatId`、`tabName`、`tabLink` |
+| `MenuVisibility` | `OperationType string`（必填，`show` 或 `hide`）；`MainMenuKeys []string`、`SubMenuKeys []string`（可选；nil 会编码为空数组） | `customMenus.operationType`、`customMenus.mainMenuKeys`、`customMenus.subMenuKeys` |
+| `UpdateMenuVisibilityRequest` | `GroupID int64`（必填且大于 0）；`CustomMenus im.MenuVisibility`（必填） | `groupId`、`customMenus` |
+| `SetManagersRequest` | `GroupID int64`（必填且大于 0）；`UserEmails []string`、`RobotAgentIDs []int64`（至少一个管理员，总数 1-19） | `groupId`、`userEmails`、`robotAgentIds` |
+| `ModifyUserRemarkRequest` | `ToUserID string`、`GroupID string`、`Remark string`（均必填且非空；`GroupID` 的公开 Go 类型是 `string`） | `toUserId`、`groupId`、`remark` |
+
+群方法 `Create` 返回 `CreateGroupResult`，其余群方法返回 `RawResult`；`RawResult.RawJSON() json.RawMessage` 是完整 envelope 的防御性拷贝。`AddMembers`/`RemoveMembers` 使用同一个 `MembersRequest`，不会把 `MemberList` 自动转换为 `[]string`。
+
+### Bot Robot、Webhook 与 WebSocket 类型
+
+| 类型 | 字段（Go 类型；必填/约束） | JSON/query 或运行时含义 |
+|-|-|-|
+| `robot.ShortcutCommandGroup` | `Type int`（1-4）；`Commands []robot.ShortcutCommand`（非空） | `type`、`commands`；每个 `ShortcutCommand` 的 `Name string`（必填，JSON `name`，1-100 字符）和 `Description string`（必填，JSON `description`，1-100 字符） |
+| `robot.FollowUser` | `UserID string`、`IsFollow bool`、`FollowTime string` | `userId`、`isFollow`、`followTime` |
+| `robot.MenuItem` | `Name string`（非空）；`SubMenus []robot.MenuItem`（顶层最多 20、子菜单最多 10，最多两层）；`Action *robot.MenuAction`（叶子必须有 action，父项不得有 action） | `name`、`subMenus`、`action` |
+| `robot.MenuAction` | `DataType string`（必填，`push` 或 `url`）；`LinkConfig *robot.MenuLinkConfig`（仅 `url` 必填，`push` 禁止）；`EventKey string`（当前实现不校验且不用于 action 判定） | `dataType`、`linkConfig`、`eventkey` |
+| `robot.MenuLinkConfig` | `PCURL string`、`MobileURL string`（`url` action 必填）；`PCBrowser int`（0-2）、`MobileOpenType int`（0-1）；`Width *int`、`Height *int`（可选） | `pcUrl`、`pcBrowser`、`mobileUrl`、`mobileOpenType`、`width`、`height` |
+| `robot.CallbackUpdateRequest` | `CallbackURL`、`Token`、`EncodingAESKey string`（可选，但更新至少一个字段）；`ReceiveMsgState`、`EnableWebSocket int`（可选开关） | `recallUrl`、`token`、`encodingAesKey`、`receiveMsgState`、`enWebSocket` |
+| `webhook.Registration` | `CallbackURL string`（绝对 HTTPS）；`Token string`、`EncodingAESKey string`（非空） | POST body `recallUrl`、`token`、`encodingAesKey`，注册接口固定发送 `receiveMsgState=1` |
+| `webhook.RegistrationResult` | `Code int64`、`Message string`、`LogID string` | 返回字段；另有 `RawJSON() json.RawMessage` |
+| `webhook.Request` | `Method string`；`Query url.Values`；`Headers http.Header`；`Body []byte`（必须是网络原始 bytes） | 框架适配输入，不直接序列化为 API JSON |
+| `webhook.Response` | `Status int`；`Body string` | 框架适配输出；超 body 413，拒绝请求 400，异步队列拒绝 503 |
+| `webhook.Options` | `Dispatcher *events.Dispatcher`（必填）；`CheckToken string`、`EncodingAESKey string`、`Observer`、`Diagnostics`、`OnError`、`Executor`（可选）；`TimestampTolerance`、`DedupeTTL time.Duration`、`MaxBodySize int`、`DedupeCapacity int`（非负，零取默认值）；`Now func() time.Time`（可选） | 接收器运行时配置，不是远端请求字段 |
+| `websocket.Endpoint` | `URL string`（一次性 endpoint，不得持久化或打印）；`Config websocket.ServerConfig` | endpoint 分配结果 |
+| `websocket.ServerConfig` | `ReconnectCount *int`；`ReconnectInterval`、`ReconnectNonce`、`PingInterval *time.Duration`（nil 表示服务端未提供） | endpoint 返回的连接策略 |
+| `websocket.EndpointOptions` | `AppKey`、`AppSecret string`（必填）；`Gateway string`、`Timeout time.Duration`、`HTTPClient *http.Client`、`Observer`、`LookupEnv func(string)(string,bool)`、`Now func() time.Time`（可选） | endpoint 分配配置；`Timeout` 非负，零取默认值 |
+
+`websocket.SessionOptions` 的字段为：`Gateway string`、`EndpointTimeout time.Duration`、`HTTPClient *http.Client`、`Dispatcher *events.Dispatcher`、`EndpointAllocator`、`Dialer`、`Registrar`、`Scheduler`、`Observer`、`Diagnostics`、`OnError`、`ConnectDomain`、`XSource`（可选）；`ConnectTimeout`、`WriteTimeout`、`ReconnectInterval`、`AutoRegisterDelay time.Duration`（非负）；`MaxReconnectAttempts *int`（nil 使用默认策略）；`HeartbeatInterval time.Duration`；`AutoAck *bool`、`AutoRegister *bool`（nil 默认 true，可显式 false）；`Queues websocket.QueueCapacities`（其 `Control`、`Receive`、`Send`、`Callback`、`Writer` 均为 `int`，零取默认值，负数非法）；`Jitter websocket.JitterFunc`（可选，接收 `max time.Duration` 并返回 `[0,max]` 延迟）；`TokenReader io.Reader`、`LookupEnv func(string)(string,bool)`、`Now func() time.Time`（可选）。这些字段控制本地 session，不编码成平台 API body。`websocket.Frame` 是生成的 protobuf alias，使用 `EncodeFrame`/`DecodeFrame`；`Session.SendData` 的 payload 是 `any`，SDK 用 JSON 编码，nil 编成 `{}`。
+
+`events.Event` 字段为 `Type string`、`ChatType events.ChatType`、`MessageType string`、`EventType string`、`TriggerType string`、`Timestamp time.Time`；`Payload()` 返回 `map[string]any` 防御性拷贝，`RawPayload()` 返回 `[]byte` 防御性拷贝。`events.Options` 字段为 `Observer`、`Diagnostics`、`OnError` 回调和 `Now func() time.Time`。`events.SummaryEventOptions` 只有 `IncludeRaw bool`；`SummaryEventResult` 字段为 `Type`、`EventType`、`Outcome string`，`Correlation SummaryCorrelation`，`Subjects []SummarySubject`，`SubjectSummaries []SummarySubjectSummary`，`HasMore *bool`，`NextBaseMsgID string`，`Events []SummaryEventItem`，`Statistics SummaryStatistics`，`Text string`，`Diagnostics SummaryDiagnostics`，`RawPayload json.RawMessage`。其中 `SummarySubject{Title, Abstract, Scheme string}`、`SummarySubjectSummary{Title, Abstract string}`、`SummaryEventItem{Topic, Summary, Reason string}`、`SummaryCorrelation{Kind, ID string}`、`SummaryDiagnostics{Code, Message, LogID string}`、`SummaryStatistics{EventCount int, SessionCount *int, MessageCount *int}`；`RawPayload` 仅在 `IncludeRaw=true` 时填充。
+
+### User 请求与结果类型
+
+| 类型 | 字段（Go 类型；必填/约束） | JSON/query 或返回字段 |
+|-|-|-|
+| `user.Config` | `Robot2CToken`、`UGateToken`、`Robot2CBaseURL`、`CalendarBaseURL`、`MeetingBaseURL string`（token 可省略，base URL 可覆盖默认值） | 本地 runtime 配置，不直接发送 |
+| `user.RuntimeOptions` | `ConnectTimeout`、`RequestTimeout time.Duration`（非负，零取 transport 默认）；`HTTPClient *http.Client`、`Tokens user.TokenProvider`（可选；token provider 提供 `Token(context.Context) (string,error)`） | 本地 runtime 配置 |
+| `userim.LatestContactsRequest` | `Limit int`（非负，0 不限制）；`MaxPages int`（非负，0 默认 10）；`IncludeRaw bool` | 本地分页策略；请求固定发送 `timestamp`、`page_start` |
+| `userim.Contact` | `ID`、`Type`、`Name string`；`Raw json.RawMessage`（仅 `IncludeRaw=true` 时填充） | 从最近联系人响应解析；无独立请求字段 |
+| `userim.LatestContactsResult` | `Contacts []userim.Contact`；`Text string`；`RawPages []json.RawMessage`（可选） | SDK 聚合结果 |
+| `userim.CreateSummaryRequest` | `ChatID string`、`ChatType string`（必填；`ChatType` 为 `1`/`2`/`7`）；`StartTime`、`EndTime int64`（必填，毫秒且递增） | body `chatId`、`chatType`、`startTime`、`endTime` |
+| `userim.ImportSummaryRequest` | `StartQueryTime`、`EndQueryTime int64`（必填，毫秒且递增）；`TopicType string`（可选，`1`/`2`）；`Intent string`（可选，最多 50 字符）；`UnreadType string`（可选，仅 `1`） | body `startQueryTime`、`endQueryTime`（字符串）、`topicType`、`intent`、`unreadType` |
+| `userim.SummaryResult` | `RequestID`、`TaskID string`（可能为空，取决于平台返回层级）；`RawJSON() json.RawMessage` | 从响应的 `requestId`/`request_id`、`taskId`/`task_id` 提取 |
+| `usercalendar.CalendarRequest` | `EventID string`（更新/删除/查询必填）；`Body map[string]any`（创建必填；更新可选，SDK 会写入 `eventId`）；`Query url.Values`（当前公开方法不使用，保留兼容字段） | 创建/更新 body 直接使用 `Body`；删除/查询 query `eventId` |
+| `usercalendar.FreeBusyRequest` | `StartTime`、`EndTime int64`（必填，毫秒且递增）；`Emails []string`（必填且非空） | JSON `startTime`、`endTime`、`emails` |
+| `usercalendar.MeetingListRequest` / `usermeeting.ListRequest` | `BeginTime`、`EndTime int64`（查询会议时 `BeginTime` 必填，`EndTime` 可选）；`TimeZone string`（ListMeetings 必填，数字字符串会转 JSON number）；`PageSize`、`PageNumber int`（ListMeetings 必填且大于 0）；`ShowEnd bool`、`ShowCalendar *bool`、`FilterTypes []string`、`FilterItems []string`（可选） | JSON `beginTime`、`endTime`、`timeZone`、`pageSize`、`showEnd`、`showCalendar`、`pageNumber`、`filterTypes`、`filterItems` |
+| `usermeeting.CallRequest` | `Subject string`（必填且非空）；`InviteUsers []string`（必填且非空）；`StartRecord bool`、`StartAIGC bool`（可选开关） | JSON `subject`、`inviteUsers`、`startRecord`、`startAigc` |
+| `userauthorization.ListRequest` | `InstanceID`、`Status`、`PageToken string`（可选）；`ST`、`PageSize int`（可选，0 不发送） | query `instanceId`、`status`、`st`、`pageSize`、`pageToken` |
+| `userauthorization.GrantRequest` | `InstanceID`、`User string`（必填且非空）；`Permissions []string`（必填且非空）；`ExpiredDays int`（必填且大于 0） | JSON `instanceId`、`user`、`permissions`、`expiredDays` |
+| `userauthorization.RevokeRequest` | `InstanceID`、`User string`（必填且非空） | JSON `instanceId`、`user` |
+| `userauthorization.Result` | `Data json.RawMessage`（SDK 提取的 data 节点，可能为空）；`RawJSON() json.RawMessage`（完整响应防御性拷贝） | 返回值，不直接编码为请求 |
+
+User Calendar、Meeting 的 `RawResult` alias 的公开字段为 `Data json.RawMessage`；`RawJSON()` 返回完整响应。`map[string]any`、`url.Values`、`json.RawMessage` 均保持开放结构，文档示例应显式构造对应 Go 值，不能把它们写成未定义的匿名类型或把 `json.RawMessage` 当作字符串。
 
 ## 最小完整示例
 
