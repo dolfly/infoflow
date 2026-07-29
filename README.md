@@ -139,6 +139,17 @@ _, err = client.Bot.Webhook.Register(ctx, webhook.Registration{
 Registration switches the platform callback configuration to Webhook mode; it
 sends `receiveMsgState: 1` and deliberately omits `enWebSocket`.
 
+For a one-time callback configuration update without creating a Webhook
+receiver, use the robot facade. Only supplied fields are sent:
+
+```go
+_, err = client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{
+    CallbackURL:     "https://example.test/infoflow/events",
+    Token:           "temporary-check-token",
+    ReceiveMsgState: 1,
+})
+```
+
 ### WebSocket mode
 
 `NewSession` validates configuration without network I/O. `Connect` performs
