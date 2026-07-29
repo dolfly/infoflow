@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +20,7 @@ import (
 
 	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	botim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 	botrobot "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
@@ -48,6 +52,326 @@ func TestGateDoesNotReadCredentials(t *testing.T) {
 	}
 }
 
+func TestRunnerMapsUserSendTextToSendAndRevokeWorkflow(t *testing.T) {
+	for _, caseID := range []string{"im.message.send.user", "im.message.user.send.text"} {
+		t.Run(caseID, func(t *testing.T) {
+			if got := canonicalCaseID(caseID); got != "im.message.send.user" {
+				t.Fatalf("canonicalCaseID(%q) = %q, want im.message.send.user", caseID, got)
+			}
+		})
+	}
+}
+
+func TestSelectiveRetentionCleanupMatrix(t *testing.T) {
+	cleanup := []string{
+		"im.message.user.send.text", "im.message.user.revoke.cleanup",
+		"im.message.group.send.text", "im.message.group.recall.cleanup",
+	}
+	retain := []string{
+		"im.message.user.send.markdown", "im.message.user.send.image",
+		"im.message.user.send.richtext", "im.message.user.send.news",
+		"im.message.single.get", "im.message.emoji.add", "im.message.emoji.delete.cleanup",
+		"im.message.group.send.image", "im.message.group.send.link", "im.message.group.send.markdown",
+		"im.message.group.pin", "im.message.group.interaction.send",
+	}
+	for _, caseID := range cleanup {
+		if !shouldCleanupMessageCase(smokeCase{CaseID: caseID, ObservationPolicy: "selective_retention"}) {
+			t.Errorf("selective cleanup case %s was retained", caseID)
+		}
+	}
+	for _, caseID := range retain {
+		if shouldCleanupMessageCase(smokeCase{CaseID: caseID, ObservationPolicy: "selective_retention"}) {
+			t.Errorf("selective retention case %s was cleaned", caseID)
+		}
+	}
+	if !shouldCleanupMessageCase(smokeCase{CaseID: "im.message.user.send.markdown"}) {
+		t.Fatal("default policy unexpectedly disabled existing cleanup")
+	}
+}
+
+func TestGroupMessageRequestUsesDocumentedLinkBody(t *testing.T) {
+	tests := []struct {
+		caseID     string
+		headerType string
+		bodyType   string
+		body       botim.GroupBody
+	}{
+		{caseID: "im.message.group.send.link", headerType: "TEXT", bodyType: "LINK", body: botim.GroupBody{Type: "LINK", Href: "https://example.com/infoflow-sdk-smoke", Label: "InfoFlow SDK smoke link"}},
+	}
+	for _, test := range tests {
+		t.Run(test.caseID, func(t *testing.T) {
+			request, gotType, err := groupMessageRequest(smokeCase{CaseID: test.caseID}, environment{groupID: 13222036}, time.UnixMilli(1700000000000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotType != test.bodyType || request.GroupID != 13222036 || request.Type != test.headerType || len(request.Body) != 1 || !reflect.DeepEqual(request.Body[0], test.body) {
+				t.Fatalf("request=%#v type=%q, want group 13222036 header %s body %s with %#v", request, gotType, test.headerType, test.bodyType, test.body)
+			}
+		})
+	}
+}
+
+func TestGroupLinkWorkflowUsesSharedGroupAndRetainsMessages(t *testing.T) {
+	for _, test := range []struct {
+		caseID   string
+		bodyType string
+	}{
+		{caseID: "im.message.group.send.link", bodyType: "LINK"},
+	} {
+		t.Run(test.caseID, func(t *testing.T) {
+			var routes []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				routes = append(routes, r.URL.Path)
+				switch r.URL.Path {
+				case "/api/v1/auth/app_access_token":
+					var tokenRequest struct {
+						AppKey string `json:"app_key"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&tokenRequest); err != nil {
+						t.Fatal(err)
+					}
+					writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+				case "/api/v1/robot/msg/groupmsgsend":
+					var payload struct {
+						Message struct {
+							Header struct {
+								ToID    int64  `json:"toid"`
+								MsgType string `json:"msgtype"`
+							} `json:"header"`
+							Body []botim.GroupBody `json:"body"`
+						} `json:"message"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						t.Fatal(err)
+					}
+					if payload.Message.Header.ToID != 13222036 || payload.Message.Header.MsgType != "TEXT" || len(payload.Message.Body) != 1 {
+						t.Fatalf("group send payload=%#v", payload)
+					}
+					body := payload.Message.Body[0]
+					if body.Type != test.bodyType {
+						t.Fatalf("group body=%#v", body)
+					}
+					if test.bodyType == "LINK" && (body.Href != "https://example.com/infoflow-sdk-smoke" || body.Label != "InfoFlow SDK smoke link") {
+						t.Fatalf("link body=%#v", body)
+					}
+					writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"messageid":4,"msgseqid":5,"ctime":6}}}`)
+				default:
+					t.Fatalf("unexpected route %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := runGroupMessageCase(context.Background(), client, environment{groupID: 13222036, runID: "run", interval: 0}, smokeCase{CaseID: test.caseID, RouteID: "POST_robot_msg_groupmsgsend", ObservationPolicy: "selective_retention"}, func() time.Time { return time.UnixMilli(1700000000000) }, func(time.Duration) {})
+			if r.Status != "passed" || r.CleanupStatus != "observation_retained" {
+				t.Fatalf("result=%#v", r)
+			}
+			if got := strings.Join(routes, ","); got != "/api/v1/auth/app_access_token,/api/v1/robot/msg/groupmsgsend" {
+				t.Fatalf("routes=%s, want /api/v1/auth/app_access_token,/api/v1/robot/msg/groupmsgsend", got)
+			}
+			routeMatrix := r.Evidence["route_matrix"].(map[string]any)
+			if routeMatrix["shared_group"].(map[string]any)["status"] != "approved_shared_group" || routeMatrix["recall"].(map[string]any)["status"] != "retained_for_observation" {
+				t.Fatalf("route matrix=%#v", routeMatrix)
+			}
+			if strings.Contains(fmt.Sprint(r.Evidence), "13222036") || strings.Contains(fmt.Sprint(r.Evidence), "https://") || strings.Contains(fmt.Sprint(r.Evidence), "existing") {
+				t.Fatalf("sensitive or payload values leaked into evidence=%#v", r.Evidence)
+			}
+		})
+	}
+}
+
+func TestObservationPolicyIsDecodedAndRecorded(t *testing.T) {
+	var out bytes.Buffer
+	err := run(context.Background(), strings.NewReader(`{"case_id":"im.message.user.send.text","route_id":"route","observation_policy":{"mode":"selective_retention","cleanup_case_ids":["im.message.user.send.text"]}}`), &out, func(key string) string {
+		if key == "INFOFLOW_RUN_SAFE_ONLINE_SMOKE" {
+			return ""
+		}
+		if key == "INFOFLOW_SMOKE_RUN_ID" {
+			return "run"
+		}
+		return "must-not-be-read"
+	}, time.Now, func(time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Evidence["observation_policy"] != "selective_retention" {
+		t.Fatalf("policy was not retained in evidence: %#v", got)
+	}
+}
+
+func TestObservationPolicyStringAndObjectHaveSameCleanupMode(t *testing.T) {
+	for _, input := range []string{
+		`{"case_id":"im.message.user.send.markdown","observation_policy":"selective_retention"}`,
+		`{"case_id":"im.message.user.send.markdown","observation_policy":{"mode":"selective_retention"}}`,
+	} {
+		var c smokeCase
+		if err := json.Unmarshal([]byte(input), &c); err != nil {
+			t.Fatalf("decode %s: %v", input, err)
+		}
+		if c.ObservationPolicy != "selective_retention" {
+			t.Fatalf("decoded policy = %q for %s", c.ObservationPolicy, input)
+		}
+		if shouldCleanupMessageCase(c) {
+			t.Fatalf("retained case unexpectedly selected for cleanup: %s", input)
+		}
+	}
+}
+
+func TestSelectiveRetentionReturnsObservationRetainedCleanupStatus(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/app/message/send":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"msgkey":123}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client, err := infoflow.NewClient(infoflow.Config{
+		AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runUserMessageCase(
+		context.Background(), client,
+		environment{userID: "safe-user", agentID: 7},
+		smokeCase{CaseID: "im.message.user.send.markdown", ObservationPolicy: "selective_retention"},
+		time.Now,
+		func(time.Duration) {},
+	)
+	if r.Status != "passed" || r.CleanupStatus != "observation_retained" {
+		t.Fatalf("result=%#v", r)
+	}
+	if got := strings.Join(routes, ","); got != "/api/v1/auth/app_access_token,/api/v1/app/message/send" {
+		t.Fatalf("routes=%s", got)
+	}
+}
+
+func TestMessageVariantsUseConcretePublicWorkflows(t *testing.T) {
+	for _, test := range []struct {
+		caseID string
+		kind   string
+	}{
+		{"im.message.user.send.markdown", "md"},
+		{"im.message.user.send.image", "image"},
+		{"im.message.user.send.richtext", "richtext"},
+		{"im.message.user.send.news", "news"},
+	} {
+		t.Run(test.caseID, func(t *testing.T) {
+			if got := userMessageType(test.caseID); got != test.kind {
+				t.Fatalf("userMessageType(%q) = %q, want %q", test.caseID, got, test.kind)
+			}
+			if got := messageCaseOperation(test.caseID); got != "Bot.IM.Message.SendToUser" {
+				t.Fatalf("messageCaseOperation(%q) = %q", test.caseID, got)
+			}
+		})
+	}
+	for _, caseID := range []string{"im.message.single.get", "im.message.emoji.add", "im.message.emoji.delete.cleanup", "im.message.group.pin", "im.message.group.recall.cleanup"} {
+		if got := messageCaseOperation(caseID); got == "" {
+			t.Fatalf("message case %q has no public operation", caseID)
+		}
+	}
+}
+
+func TestSingleGetUsesUserMessageIdentifiers(t *testing.T) {
+	request := singleGetRequest(environment{userID: "safe-user", agentID: 42}, 9001)
+	if request.FromID != "safe-user" || request.ReceiverID != 42 || request.ReceiverType != 7 || request.MessageID != 9001 {
+		t.Fatalf("single.get request = %#v, want user sender, agent receiver, type 7, and sent message key", request)
+	}
+	if got := messageCaseOperation("im.message.single.get"); got != "Bot.IM.Message.GetMessage" {
+		t.Fatalf("single.get public operation = %q", got)
+	}
+}
+
+func TestEmojiRequestUsesCreatedMessageAndSequenceIdentifiers(t *testing.T) {
+	request := emojiRequestForGroupMessage(environment{userID: "safe-user"}, 12250027, 9001, 9002)
+	if request.ChatType != 2 || request.ChatID != 12250027 || request.FromUID != "safe-user" {
+		t.Fatalf("emoji request target = %#v", request)
+	}
+	if request.BaseMessageID != "9001" || request.MessageID2 != "9002" {
+		t.Fatalf("emoji request identifiers = %#v, want messageid=9001 and msgseqid=9002", request)
+	}
+	if request.ReplyContent != "d101" || request.ReplyDescription != "smoke" {
+		t.Fatalf("emoji request reply = %#v", request)
+	}
+}
+
+func TestMessageOperationEvidenceIsRedacted(t *testing.T) {
+	evidence := messageOperationEvidence(
+		map[string]string{"operation": "failed"},
+		map[string]map[string]any{"operation": {"platform_code": "40001", "platform_message": "group not follow"}},
+	)
+	routes := evidence["route_matrix"].(map[string]any)
+	entry := routes["operation"].(map[string]any)
+	if entry["status"] != "failed" || evidence["message_identifiers_derived_in_memory"] != true || evidence["sensitive_values_redacted"] != true {
+		t.Fatalf("unexpected operation evidence: %#v", evidence)
+	}
+	if _, ok := entry["message_id"]; ok {
+		t.Fatalf("message ID leaked: %#v", entry)
+	}
+}
+
+func TestMessageOperationDiagnosticPersistsOnlyShapesAndSafeMetadata(t *testing.T) {
+	directory := t.TempDir()
+	writeMessageOperationDiagnostic(
+		smokeCase{CaseID: "im.message.emoji.add", RouteID: "POST_im_message_emoji_add"},
+		environment{runID: "run", diagnosticDir: directory},
+		map[string]string{"operation": "failed"},
+		map[string]map[string]any{"operation": {"platform_code": "40001", "platform_message": "group not follow"}},
+	)
+	data, err := os.ReadFile(filepath.Join(directory, "im_message_emoji_add.message-operation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("12250027")) || bytes.Contains(data, []byte("9001")) || !bytes.Contains(data, []byte("message_sequence_id_used_for_msgId2")) {
+		t.Fatalf("unsafe or incomplete diagnostic: %s", data)
+	}
+}
+
+func TestGroupMessageEvidenceUsesApprovedSharedGroupAndMessageCleanup(t *testing.T) {
+	evidence := groupMessageEvidence(
+		map[string]string{"shared_group": "approved_shared_group", "send": "passed", "recall": "passed"},
+		nil,
+	)
+	if evidence["shared_group_used"] != true || evidence["message_identifiers_derived_in_memory"] != true {
+		t.Fatalf("group message evidence=%#v", evidence)
+	}
+	routes := evidence["route_matrix"].(map[string]any)
+	if routes["recall"].(map[string]any)["status"] != "passed" {
+		t.Fatalf("cleanup route matrix=%#v", routes)
+	}
+}
+
+func TestGroupMessageDiagnosticDoesNotPersistIdentifiers(t *testing.T) {
+	directory := t.TempDir()
+	writeGroupMessageDiagnostic(
+		smokeCase{CaseID: "im.message.group.send.text", RouteID: "POST_robot_msg_groupmsgsend"},
+		environment{runID: "run", diagnosticDir: directory},
+		"TEXT",
+		map[string]string{"send": "failed"},
+		map[string]map[string]any{"send": {"platform_code": "40001", "platform_message": "group not follow"}},
+	)
+	data, err := os.ReadFile(filepath.Join(directory, "im_message_group_send_text.group-message.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("12250027")) || bytes.Contains(data, []byte("9001")) || !bytes.Contains(data, []byte("approved_shared_group_used")) || bytes.Contains(data, []byte("disband")) {
+		t.Fatalf("unsafe or incomplete group diagnostic: %s", data)
+	}
+}
+
 func TestUserCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
 	var out bytes.Buffer
 	err := run(context.Background(), bytes.NewBufferString(`{"case_id":"robot2c.auth.list.before","route_id":"GET_user_auth_list"}`), &out, func(key string) string {
@@ -65,6 +389,62 @@ func TestUserCaseDefaultsToBlockedWithoutSafeOnlineGate(t *testing.T) {
 	}
 	if got.Status != "blocked" || got.Evidence["classification"] != "gate_required" {
 		t.Fatalf("unexpected result: %#v", got)
+	}
+}
+
+func TestSurfaceTerminalCasesDoNotRequireCredentials(t *testing.T) {
+	tests := []struct {
+		caseID, status, classification string
+	}{
+		{"file.transfer.upload-and-url", "not_applicable", "product_unsupported_surface_absent"},
+		{"file.download.private.get-url", "not_applicable", "product_unsupported_surface_absent"},
+		{"im.bubble-workflow-card.render.group", "not_applicable", "product_unsupported_surface_absent"},
+		{"legacy.calendar.create_event", "blocked", "missing_public_sdk_surface"},
+		{"robot.menu.get", "not_applicable", "product_unsupported_surface_absent"},
+	}
+	for _, test := range tests {
+		t.Run(test.caseID, func(t *testing.T) {
+			input := strings.NewReader(`{"case_id":"` + test.caseID + `","route_id":"route"}`)
+			var output bytes.Buffer
+			getenv := func(key string) string {
+				if key == "INFOFLOW_RUN_SAFE_ONLINE_SMOKE" {
+					return "1"
+				}
+				return ""
+			}
+			if err := run(context.Background(), input, &output, getenv, time.Now, func(time.Duration) {}); err != nil {
+				t.Fatal(err)
+			}
+			var got result
+			if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != test.status || got.Evidence["classification"] != test.classification || got.Evidence["credentials_inspected"] != false {
+				t.Fatalf("unexpected result: %#v", got)
+			}
+		})
+	}
+}
+
+func TestManagerSetIsBlockedBeforeLiveGateOrCredentialResolution(t *testing.T) {
+	var out bytes.Buffer
+	var reads []string
+	err := run(context.Background(), strings.NewReader(`{"case_id":"im.group.managers.set","route_id":"POST_im_group_managers_set"}`), &out, func(key string) string {
+		reads = append(reads, key)
+		return "must-not-be-used"
+	}, time.Now, func(time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "blocked" || got.CleanupStatus != "not_required" || got.Evidence["classification"] != "gate_required" {
+		t.Fatalf("result=%#v", got)
+	}
+	if !reflect.DeepEqual(reads, []string{"INFOFLOW_RUN_SAFE_ONLINE_SMOKE", "INFOFLOW_SMOKE_RUN_ID"}) {
+		t.Fatalf("environment reads=%v, want only run id", reads)
 	}
 }
 
@@ -521,6 +901,394 @@ func TestReadEnvironmentAllowsUserOnlyCaseWithoutGroup(t *testing.T) {
 	}
 }
 
+func TestDefaultImageFixtureAllowsUserImageWorkflow(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_USER":
+			return "safe-user"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.imageID != defaultImageBase64 {
+		t.Fatalf("default image fixture = %q", env.imageID)
+	}
+	env.agentID = 7
+	override, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_IMAGE_ID":
+			return "approved-image-fixture"
+		default:
+			return ""
+		}
+	})
+	if err != nil || override.imageID != "approved-image-fixture" {
+		t.Fatalf("explicit image fixture = %q err=%v", override.imageID, err)
+	}
+
+	var imageContent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/app/message/send":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			imageContent = body["image"].(map[string]any)["content"].(string)
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"msgkey":123}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client, err := infoflow.NewClient(infoflow.Config{
+		AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runUserMessageCase(context.Background(), client, env, smokeCase{
+		CaseID: "im.message.user.send.image", ObservationPolicy: "selective_retention",
+	}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "observation_retained" || imageContent != defaultImageBase64 {
+		t.Fatalf("result=%#v image_content=%q", r, imageContent)
+	}
+}
+
+func TestReadEnvironmentUsesRunnerSharedGroupSettings(t *testing.T) {
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_SMOKE_SHARED_GROUP":
+			return "1"
+		case "INFOFLOW_SMOKE_SHARED_GROUP_ID":
+			return "123"
+		case "INFOFLOW_SMOKE_DIAGNOSTIC_DIR":
+			return "/tmp/diagnostics"
+		default:
+			return ""
+		}
+	})
+	if err != nil || !env.sharedGroupMode || env.sharedGroupID != 123 || env.diagnosticDir != "/tmp/diagnostics" {
+		t.Fatalf("env=%#v err=%v", env, err)
+	}
+}
+
+func TestReadEnvironmentUsesRunnerLanguageGroupAliases(t *testing.T) {
+	base := func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_TEST_USER":
+			return "safe-user"
+		default:
+			return ""
+		}
+	}
+	env, err := readEnvironment(func(key string) string {
+		if key == "INFOFLOW_NODE_TEST_GROUP_ID" {
+			return "12250027"
+		}
+		return base(key)
+	})
+	if err != nil || env.groupID != 12250027 {
+		t.Fatalf("node group alias: env=%#v err=%v", env, err)
+	}
+	env, err = readEnvironment(func(key string) string {
+		if key == "INFOFLOW_PYTHON_TEST_GROUP_ID" {
+			return "12250028"
+		}
+		return base(key)
+	})
+	if err != nil || env.groupID != 12250028 {
+		t.Fatalf("python group alias: env=%#v err=%v", env, err)
+	}
+}
+
+func TestReadEnvironmentPrefersNodeThenPythonThenGenericGroupAlias(t *testing.T) {
+	values := map[string]string{
+		"INFOFLOW_APP_KEY":              "app",
+		"INFOFLOW_APP_SECRET":           "secret",
+		"INFOFLOW_SMOKE_RUN_ID":         "run",
+		"INFOFLOW_PYTHON_TEST_GROUP_ID": "13222036",
+		"INFOFLOW_NODE_TEST_GROUP_ID":   "13222037",
+		"INFOFLOW_TEST_GROUP_ID":        "13222038",
+		"INFOFLOW_TEST_GROUP":           "13222039",
+	}
+	env, err := readEnvironment(func(key string) string { return values[key] })
+	if err != nil || env.groupID != 13222037 {
+		t.Fatalf("group alias precedence: env=%#v err=%v", env, err)
+	}
+}
+
+func TestWebSocketEventCaseUsesConfiguredGroupAndDoesNotRemainTerminal(t *testing.T) {
+	if terminal, ok := surfaceTerminalResult(smokeCase{CaseID: "websocket.event.receive-and-ack", RouteID: "route"}, "run"); ok {
+		t.Fatalf("event case should reach adapter execution: %#v", terminal)
+	}
+	env, err := readEnvironment(func(key string) string {
+		switch key {
+		case "INFOFLOW_APP_KEY", "INFOFLOW_WS_APP_KEY":
+			return "app"
+		case "INFOFLOW_APP_SECRET", "INFOFLOW_WS_APP_SECRET":
+			return "secret"
+		case "INFOFLOW_SMOKE_RUN_ID":
+			return "run"
+		case "INFOFLOW_NODE_TEST_GROUP_ID":
+			return "12250027"
+		case "INFOFLOW_PYTHON_TEST_GROUP_ID":
+			return "12250028"
+		case "INFOFLOW_WS_TRIGGER_MODE":
+			return "self_group_message_no_at"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.groupID != 12250027 || env.wsAppKey != "app" || env.wsAppSecret != "secret" || !websocketTriggerOmitsAt(env.wsTriggerMode) {
+		t.Fatalf("event environment = %#v", env)
+	}
+}
+
+func TestWebSocketTriggerUsesStructuredNoAtGroupEnvelope(t *testing.T) {
+	var payload struct {
+		Message struct {
+			Header struct {
+				ToID    int64  `json:"toid"`
+				ToType  string `json:"totype"`
+				MsgType string `json:"msgtype"`
+				Role    string `json:"role"`
+			} `json:"header"`
+			Body []botim.GroupBody `json:"body"`
+		} `json:"message"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/msg/groupmsgsend":
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"messageid":7,"msgseqid":8,"ctime":9}}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := sendWebSocketTrigger(context.Background(), client, environment{groupID: 12250027, wsTriggerMode: "self_group_message_no_at"})
+	if err != nil || !accepted {
+		t.Fatalf("accepted=%v err=%v", accepted, err)
+	}
+	if payload.Message.Header.ToID != 12250027 || payload.Message.Header.ToType != "GROUP" || payload.Message.Header.MsgType != "TEXT" || payload.Message.Header.Role != "robot" {
+		t.Fatalf("header=%#v", payload.Message.Header)
+	}
+	if len(payload.Message.Body) != 1 || payload.Message.Body[0].Type != "TEXT" || strings.TrimSpace(payload.Message.Body[0].Content) == "" {
+		t.Fatalf("body=%#v", payload.Message.Body)
+	}
+}
+
+func TestMessageManifestCasesHaveExplicitAdapterMappings(t *testing.T) {
+	caseIDs := []string{
+		"im.message.user.send.text", "im.message.user.send.markdown", "im.message.user.send.image",
+		"im.message.user.send.richtext", "im.message.user.send.news", "im.message.single.get",
+		"im.message.emoji.add", "im.message.emoji.delete.cleanup", "im.message.user.revoke.cleanup",
+		"im.message.group.send.text", "im.message.group.send.image", "im.message.group.send.link",
+		"im.message.group.send.markdown", "im.message.group.pin",
+		"im.message.group.interaction.send", "im.message.group.recall.cleanup",
+	}
+	for _, caseID := range caseIDs {
+		if got := messageCaseOperation(caseID); got == "" {
+			t.Errorf("case %s has no explicit Bot.IM.Message mapping", caseID)
+		}
+	}
+	if got := messageCaseOperation("im.message.unknown"); got != "" {
+		t.Fatalf("unknown case mapping = %q", got)
+	}
+}
+
+func TestRawGroupInfoContainsAdminAgent(t *testing.T) {
+	raw := json.RawMessage(`{"code":"ok","data":{"errcode":0,"data":{"adminAgentList":[{"agentId":7,"name":"primary","imId":99}]}}}`)
+	if !rawGroupInfoContainsAdminAgent(raw, 7) {
+		t.Fatal("admin agent was not detected")
+	}
+	if rawGroupInfoContainsAdminAgent(raw, 8) {
+		t.Fatal("non-admin agent was detected as admin")
+	}
+}
+
+func TestCreateGroupRequestSerializesRobotAdmissionFields(t *testing.T) {
+	raw, err := json.Marshal(botim.CreateGroupRequest{
+		GroupName: "group", GroupOwner: "owner@baidu.com", MemberList: []string{"owner@baidu.com"},
+		RobotList: []int64{1, 2}, RobotManagers: []int64{1}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"groupName": "group", "groupOwner": "owner@baidu.com", "memberList": []any{"owner@baidu.com"},
+		"robotList": []any{float64(1), float64(2)}, "robotManagers": []any{float64(1)},
+		"friendlyLevel": float64(3), "searchAbility": float64(0),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request=%#v want=%#v", got, want)
+	}
+}
+
+func TestCreateGroupDecodesFailRobotIDsFromNestedEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/app_access_token" {
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+			return
+		}
+		if r.URL.Path != "/api/v1/robot/group/create" {
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+		writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"groupid":13216442,"failRobotIds":[1,2]}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := client.Bot.IM.Group.Create(context.Background(), botim.CreateGroupRequest{
+		GroupName: "group", GroupOwner: "owner@baidu.com", FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.GroupID != 13216442 || !reflect.DeepEqual(created.FailRobotIDs, []int64{1, 2}) {
+		t.Fatalf("created=%#v", created)
+	}
+}
+
+func TestMenuVisibilityRequestSerializesNodeCompatibleFields(t *testing.T) {
+	raw, err := json.Marshal(botim.UpdateMenuVisibilityRequest{
+		GroupID: 13216475,
+		CustomMenus: botim.MenuVisibility{
+			OperationType: "show",
+			MainMenuKeys:  []string{"key_2901"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"groupId": float64(13216475),
+		"customMenus": map[string]any{
+			"operationType": "show",
+			"mainMenuKeys":  []any{"key_2901"},
+			"subMenuKeys":   []any{},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request=%#v want=%#v", got, want)
+	}
+}
+
+func TestMenuVisibilityDiagnosticRedactsKeyAndPersistsHash(t *testing.T) {
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repositoryRoot := filepath.Clean(filepath.Join(workingDirectory, "../.."))
+	directory := filepath.Join(repositoryRoot, fmt.Sprintf(".codex-menu-%d.diagnostics", time.Now().UnixNano()))
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	platformErr := sdkerrors.NewBusiness("50034", "current robot menu is unavailable", []byte(`{"code":"ok","data":{"errcode":50034,"errmsg":"current robot menu is unavailable"}}`))
+	writeMenuVisibilityDiagnostic(smokeCase{CaseID: "im.group.menu-visibility.set", RouteID: "POST_robot_group_updateMenuVisible"}, environment{runID: "run", diagnosticDir: directory}, 13216475, "show", []string{"key_2901"}, platformErr)
+	path := filepath.Join(directory, "im_group_menu-visibility_set.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode=%o", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("key_2901"))
+	if !bytes.Contains(data, []byte("13216475")) || bytes.Contains(data, []byte("key_2901")) || !bytes.Contains(data, []byte(fmt.Sprintf("%x", hash))) || !bytes.Contains(data, []byte(`"operationType": "show"`)) || !bytes.Contains(data, []byte("response_shape")) || !bytes.Contains(data, []byte("50034")) {
+		t.Fatalf("diagnostic=%s", data)
+	}
+	relativePath, err := filepath.Rel(repositoryRoot, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", repositoryRoot, "check-ignore", "-q", relativePath).Run(); err != nil {
+		t.Fatalf("diagnostic is not Git-ignored: %s (%v)", relativePath, err)
+	}
+}
+
+func TestAdminPreconditionDiagnosticPersistsRedactedCreateShapes(t *testing.T) {
+	directory := t.TempDir()
+	request := botim.CreateGroupRequest{
+		GroupName: "secret group", GroupOwner: "owner@baidu.com", RobotList: []int64{1, 2}, RobotManagers: []int64{1},
+		FriendlyLevel: 3, SearchAbility: 0,
+	}
+	rawResponse := json.RawMessage(`{"code":"ok","data":{"groupid":13216442,"failRobotIds":[1]}}`)
+	writeGroupAdminPreconditionDiagnostic(smokeCase{CaseID: "im.group.create", RouteID: "POST_robot_group_create"}, environment{runID: "run", diagnosticDir: directory}, 13216442, []int64{1}, rawResponse, request, errors.New("admin precondition failed"))
+	path := filepath.Join(directory, "im_group_create.admin-precondition.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode=%o", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("owner@baidu.com")) || bytes.Contains(data, []byte("secret group")) || !bytes.Contains(data, []byte("create_request_shape")) || !bytes.Contains(data, []byte("create_response_shape")) {
+		t.Fatalf("diagnostic=%s", data)
+	}
+}
+
 func TestReadEnvironmentDefaultsToEightTenthsSecond(t *testing.T) {
 	env, err := readEnvironment(func(key string) string {
 		switch key {
@@ -636,6 +1404,299 @@ func TestShortcutMutationCasesSnapshotAndRestoreThroughPublicMethods(t *testing.
 				t.Fatalf("evidence leaked command/token content: %s", serialized)
 			}
 		})
+	}
+}
+
+func TestGeneratedCallbackUpdateUsesPublicRobotFacadeWithoutPersistingSecrets(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		if r.URL.Path == "/api/v1/auth/app_access_token" {
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+			return
+		}
+		if r.URL.Path != "/api/v1/imRobot/updateReCallUrl" || r.Method != http.MethodPost {
+			t.Fatalf("unexpected callback request: %s %s", r.Method, r.URL.Path)
+		}
+		var body botrobot.CallbackUpdateRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.CallbackURL == "" || body.Token == "" || body.ReceiveMsgState != 1 || body.EnableWebSocket != 0 {
+			t.Fatalf("generated callback body=%#v", body)
+		}
+		writeAdapterJSON(w, `{"code":"ok","data":{"code":0,"msg":"accepted"}}`)
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runGeneratedCallbackUpdateCase(context.Background(), client, environment{runID: "run"}, smokeCase{CaseID: "robot.callback.update.generated", RouteID: "POST_robot_callback_update"})
+	if r.Status != "passed" || r.CleanupStatus != "not_required" || r.Evidence["cleanup_required"] != false {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/imRobot/updateReCallUrl" {
+		t.Fatalf("routes=%v", routes)
+	}
+	serialized := fmt.Sprint(r.Evidence)
+	for _, secret := range []string{"smoke.invalid", "codex-smoke", "run"} {
+		if strings.Contains(serialized, secret) {
+			t.Fatalf("evidence leaked callback configuration %q: %s", secret, serialized)
+		}
+	}
+}
+
+func TestGeneratedCallbackUpdateMissingRunIDDoesNotMutate(t *testing.T) {
+	r := runGeneratedCallbackUpdateCase(context.Background(), nil, environment{}, smokeCase{CaseID: "robot.callback.update.generated", RouteID: "POST_robot_callback_update"})
+	if r.Status != "blocked" || r.CleanupStatus != "not_required" {
+		t.Fatalf("result=%#v", r)
+	}
+	if r.Evidence["classification"] != "missing_generated_callback_fixture" {
+		t.Fatalf("evidence=%#v", r.Evidence)
+	}
+}
+
+func TestGeneratedCallbackUpdatePrefersRunnerInjectedMaterial(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/imRobot/updateReCallUrl":
+			var body botrobot.CallbackUpdateRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.CallbackURL != "https://tunnel.example/callback" || body.Token != "runner-token" || body.EncodingAESKey != "runner-aes" {
+				t.Fatalf("body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"code":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runGeneratedCallbackUpdateCase(context.Background(), client, environment{
+		generatedCallbackURL: "https://tunnel.example/callback", generatedCallbackToken: "runner-token", generatedCallbackAESKey: "runner-aes",
+	}, smokeCase{CaseID: "robot.callback.update.restore", RouteID: "POST_robot_callback_update"})
+	if r.Status != "passed" || r.CleanupStatus != "not_required" || r.Evidence["callback_url_source"] != "runner_injected" || r.Evidence["callback_token_source"] != "runner_injected" {
+		t.Fatalf("result=%#v", r)
+	}
+}
+
+func webhookFixtureEnvironment() environment {
+	return environment{
+		generatedCallbackURL:    "https://tunnel.example/callback",
+		generatedCallbackToken:  "runner-token",
+		generatedCallbackAESKey: "runner-aes-key-material",
+		runID:                   "webhook-fixture-run",
+	}
+}
+
+func TestWebhookCaseAliasesMapToManifestCases(t *testing.T) {
+	tests := map[string]string{
+		"webhook.register_callback":               "webhook.callback.register",
+		"webhook.receiver.handle_challenge":       "webhook.challenge.handle",
+		"webhook.receiver.handle_encrypted_event": "webhook.encrypted_event.handle",
+		"robot.callback.update.restore":           "robot.callback.update.generated",
+	}
+	for caseID, want := range tests {
+		if got := canonicalCaseID(caseID); got != want {
+			t.Fatalf("canonicalCaseID(%q) = %q, want %q", caseID, got, want)
+		}
+	}
+}
+
+func TestWebhookCallbackRegistrationUsesRunnerMaterialAndRedactsEvidence(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/imRobot/updateReCallUrl":
+			var body botrobot.CallbackUpdateRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			want := webhookFixtureEnvironment()
+			if body.CallbackURL != want.generatedCallbackURL || body.Token != want.generatedCallbackToken || body.EncodingAESKey != want.generatedCallbackAESKey || body.ReceiveMsgState != 1 {
+				t.Fatalf("callback body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"code":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runWebhookCallbackRegistrationCase(context.Background(), client, webhookFixtureEnvironment(), smokeCase{CaseID: "webhook.callback.register", RouteID: "POST_robot_callback_update"})
+	if r.Status != "passed" || r.CleanupStatus != "not_required" || r.Evidence["cleanup_required"] != false {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/imRobot/updateReCallUrl" {
+		t.Fatalf("routes=%v", routes)
+	}
+	if r.Evidence["callback_url_source"] != "runner_injected" || r.Evidence["callback_token_source"] != "runner_injected" || r.Evidence["callback_aes_key_source"] != "runner_injected" {
+		t.Fatalf("evidence=%#v", r.Evidence)
+	}
+	serialized := fmt.Sprint(r.Evidence)
+	for _, secret := range []string{"tunnel.example", "runner-token", "runner-aes-key-material"} {
+		if strings.Contains(serialized, secret) {
+			t.Fatalf("evidence leaked callback material %q: %s", secret, serialized)
+		}
+	}
+}
+
+func TestWebhookReceiverChallengeUsesLocalFixtureAndRedactsEvidence(t *testing.T) {
+	env := webhookFixtureEnvironment()
+	r := runWebhookChallengeCase(context.Background(), env, smokeCase{CaseID: "webhook.challenge.handle", RouteID: "webhook.challenge"}, func() time.Time {
+		return time.Unix(1_800_000_000, 0)
+	})
+	if r.Status != "passed" || r.CleanupStatus != "not_required" || r.Evidence["challenge_handled"] != true || r.Evidence["challenge_response_valid"] != true || r.Evidence["response_body_redacted"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	serialized := fmt.Sprint(r.Evidence)
+	for _, secret := range []string{"tunnel.example", "runner-token", "runner-aes-key-material", "sdk-smoke-webhook-challenge"} {
+		if strings.Contains(serialized, secret) {
+			t.Fatalf("evidence leaked challenge fixture %q: %s", secret, serialized)
+		}
+	}
+}
+
+func TestWebhookReceiverEncryptedEventUsesLocalFixtureAndRedactsEvidence(t *testing.T) {
+	env := webhookFixtureEnvironment()
+	r := runWebhookEncryptedEventCase(context.Background(), env, smokeCase{CaseID: "webhook.encrypted_event.handle", RouteID: "webhook.encrypted_event"}, func() time.Time {
+		return time.Unix(1_800_000_000, 0)
+	})
+	if r.Status != "passed" || r.CleanupStatus != "not_required" || r.Evidence["encrypted_event_handled"] != true || r.Evidence["event_count"] != 1 || r.Evidence["event_payload_redacted"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	serialized := fmt.Sprint(r.Evidence)
+	for _, secret := range []string{"tunnel.example", "runner-token", "runner-aes-key-material", "process-local fixture"} {
+		if strings.Contains(serialized, secret) {
+			t.Fatalf("evidence leaked encrypted fixture %q: %s", secret, serialized)
+		}
+	}
+}
+
+func TestWebhookCasesBlockWithoutRunnerMaterial(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func() result
+	}{
+		{name: "register", run: func() result {
+			return runWebhookCallbackRegistrationCase(context.Background(), nil, environment{}, smokeCase{CaseID: "webhook.callback.register", RouteID: "POST_robot_callback_update"})
+		}},
+		{name: "challenge", run: func() result {
+			return runWebhookChallengeCase(context.Background(), environment{}, smokeCase{CaseID: "webhook.challenge.handle", RouteID: "webhook.challenge"}, time.Now)
+		}},
+		{name: "encrypted event", run: func() result {
+			return runWebhookEncryptedEventCase(context.Background(), environment{}, smokeCase{CaseID: "webhook.encrypted_event.handle", RouteID: "webhook.encrypted_event"}, time.Now)
+		}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			r := test.run()
+			if r.Status != "blocked" || r.CleanupStatus != "not_required" || r.Evidence["classification"] != "missing_generated_webhook_material" || r.Evidence["sensitive_values_redacted"] != true {
+				t.Fatalf("result=%#v", r)
+			}
+		})
+	}
+}
+
+func TestRobotMenuUpdateRestoreUsesIMMenuFacade(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.Method+" "+r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/menu/get":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"menus":[{"name":"Existing","action":{"dataType":"push","eventkey":"server-key"}}]}}}`)
+		case "/api/v1/robot/menu/update":
+			var body struct {
+				Menus []botrobot.MenuItem `json:"menus"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Menus) != 1 {
+				t.Fatalf("body=%#v", body)
+			}
+			if len(routes) == 3 && (body.Menus[0].Name != "smoke" || body.Menus[0].Action == nil || body.Menus[0].Action.DataType != "push" || body.Menus[0].Action.EventKey == "") {
+				t.Fatalf("temporary menu body=%#v", body)
+			}
+			if len(routes) == 4 && body.Menus[0].Name != "Existing" {
+				t.Fatalf("restore menu body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+		default:
+			t.Fatalf("unexpected route %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environment{runID: "run", menuMainKey: "key_2901", interval: 800 * time.Millisecond}
+	var sleeps []time.Duration
+	r := runRobotMenuUpdateRestoreCase(context.Background(), client, env, smokeCase{CaseID: "robot.menu.update.restore", RouteID: "POST_robot_menu_update"}, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["restore_status"] != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "POST /api/v1/auth/app_access_token,GET /api/v1/robot/menu/get,POST /api/v1/robot/menu/update,POST /api/v1/robot/menu/update" {
+		t.Fatalf("routes=%v", routes)
+	}
+	if len(sleeps) != 2 || sleeps[0] != robotMenuMinimumInterval || sleeps[1] != robotMenuMinimumInterval {
+		t.Fatalf("sleeps=%v", sleeps)
+	}
+	if r.Evidence["request_interval_seconds"] != 1.2 || r.Evidence["request_interval_enforced"] != true {
+		t.Fatalf("interval evidence=%#v", r.Evidence)
+	}
+	if strings.Contains(fmt.Sprint(r.Evidence), "Existing") || strings.Contains(fmt.Sprint(r.Evidence), "server-key") {
+		t.Fatalf("evidence leaked menu content: %#v", r.Evidence)
+	}
+}
+
+func TestRobotMenuUpdateRestoreUsesConfiguredLongerInterval(t *testing.T) {
+	env := environment{interval: 2 * time.Second}
+	var sleeps []time.Duration
+	r := runRobotMenuUpdateRestoreCase(context.Background(), nil, env, smokeCase{CaseID: "robot.menu.update.restore", RouteID: "POST_robot_menu_update"}, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.CleanupStatus != "not_required" || r.Evidence["request_interval_seconds"] != float64(2) || r.Evidence["request_interval_enforced"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	if len(sleeps) != 0 {
+		t.Fatalf("preflight unexpectedly slept: %v", sleeps)
+	}
+}
+
+func TestRobotMenuReplacementDerivesDeterministicFixtureWithoutOverride(t *testing.T) {
+	env := environment{menuMainKey: "key_2901", runID: "run-123"}
+	first, source, err := robotMenuReplacement(env)
+	if err != nil || source != "derived_from_run_id" || len(first) != 1 {
+		t.Fatalf("replacement=%#v source=%q err=%v", first, source, err)
+	}
+	second, _, err := robotMenuReplacement(env)
+	if err != nil || first[0].Name != second[0].Name {
+		t.Fatalf("fixture is not deterministic: first=%#v second=%#v err=%v", first, second, err)
+	}
+	if first[0].Name != "smoke" || first[0].Action == nil || first[0].Action.DataType != "push" || first[0].Action.EventKey == "" {
+		t.Fatalf("fixture=%#v", first)
+	}
+	if strings.Contains(first[0].Action.EventKey, "key_2901") {
+		t.Fatalf("eventkey unexpectedly contains menu key: %#v", first)
+	}
+	if _, _, err := robotMenuReplacement(environment{}); err == nil || err.Error() != "missing_safe_menu_fixture" {
+		t.Fatalf("missing fixture error=%v", err)
 	}
 }
 
@@ -1418,6 +2479,376 @@ func TestFullDisposableGroupStopsAfterFirstRouteFailureAndDisbands(t *testing.T)
 	}
 	assertNoRequestIDValue(t, diagnostics)
 	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestIsolatedGroupCaseInvokesOneOperationAndFinalDisband(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/getGroupInfo", "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, runID: "run"}, smokeCase{CaseID: "im.group.info.get", RouteID: "POST_robot_group_getGroupInfo"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["final_disband_verified"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "101") || strings.Contains(got, "owner@baidu.com") {
+		t.Fatalf("evidence leaked identifier: %s", got)
+	}
+}
+
+func TestSharedGroupCreateVerifiesAdminAgentFromGroupInfo(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reflect.DeepEqual(body["robotList"], []any{float64(1), float64(2)}) || !reflect.DeepEqual(body["robotManagers"], []any{float64(1)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","groupid":303,"failRobotIds":[]}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"adminAgentList":[{"agentId":1,"name":"primary","imId":11}]}}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{
+		groupOwner: "owner@baidu.com", agentID: 1, secondaryAgentID: 2,
+		secondaryAppKey: "secondary", secondaryAppSecret: "secondary-secret",
+		sharedGroupMode: true, runID: "run", interval: 0,
+	}, smokeCase{CaseID: "im.group.create", RouteID: "POST_robot_group_create"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "pending_shared_group_cleanup" || r.Handoff["group_id"] != "303" {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestSharedGroupFailureDisbandsImmediately(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":321,"errmsg":"blocked"}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{
+		groupOwner: "owner@baidu.com", agentID: 1, sharedGroupID: 404,
+		sharedGroupMode: true, runID: "run", interval: 0,
+	}, smokeCase{CaseID: "im.group.info.get", RouteID: "POST_robot_group_getGroupInfo"}, time.Now, func(time.Duration) {})
+	if r.Status != "failed" || r.CleanupStatus != "completed" || r.Evidence["final_disband_verified"] != true || r.Handoff != nil {
+		t.Fatalf("result=%#v", r)
+	}
+	if strings.Join(routes, ",") != "/api/v1/auth/app_access_token,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/disband" {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestIsolatedManagersSetUsesPublicSDKRequestShape(t *testing.T) {
+	var routes []string
+	var managerBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/addMembers":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/im/group/managers/set":
+			if err := json.NewDecoder(r.Body).Decode(&managerBody); err != nil {
+				t.Fatal(err)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"bizCode":200,"bizData":{}}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{groupOwner: "owner@example.invalid", safeMember: "member@example.invalid", agentID: 1, runID: "run"}, smokeCase{CaseID: "im.group.managers.set", RouteID: "POST_im_group_managers_set"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	wantBody := map[string]any{
+		"groupId":       float64(101),
+		"userEmails":    []any{"member@example.invalid"},
+		"robotAgentIds": []any{},
+	}
+	if !reflect.DeepEqual(managerBody, wantBody) {
+		t.Fatalf("manager request shape=%#v, want=%#v", managerBody, wantBody)
+	}
+	wantRoutes := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/addMembers,/api/v1/im/group/managers/set,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != wantRoutes {
+		t.Fatalf("routes=%v", routes)
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "101") || strings.Contains(got, "example.invalid") {
+		t.Fatalf("evidence leaked fixture identifier: %s", got)
+	}
+}
+
+func TestManagerSetProbeVerifiesAddAndMembershipBeforeTarget(t *testing.T) {
+	var routes []string
+	var sleeps []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":201}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+		case "/api/v1/robot/group/addMembers":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["memberList"] != "manager@baidu.com" {
+				t.Fatalf("add body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"failMembers":[]}}}`)
+		case "/api/v1/robot/group/memberList":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"userInfoList":[{"userId":"manager","email":"manager@baidu.com"}]}}}`)
+		case "/api/v1/im/group/managers/set":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			want := map[string]any{"groupId": float64(201), "userEmails": []any{"manager@baidu.com"}, "robotAgentIds": []any{}}
+			if !reflect.DeepEqual(body, want) {
+				t.Fatalf("manager body=%#v want=%#v", body, want)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"bizCode":200,"bizData":{"failCount":0}}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "primary", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managerEmail := emailValue("manager")
+	if managerEmail != "manager@baidu.com" {
+		t.Fatalf("manager email normalization=%q", managerEmail)
+	}
+	r := runManagerSetProbe(context.Background(), client, environment{groupOwner: "owner@example.invalid", managerEmail: managerEmail, runID: "run", interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.group.managers.set", RouteID: "POST_im_group_managers_set"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["membership_verified"] != true || r.Evidence["failed_member_count"] != 0 || r.Evidence["manager_updated"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	wantRoutes := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/addMembers,/api/v1/robot/group/memberList,/api/v1/im/group/managers/set,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != wantRoutes {
+		t.Fatalf("routes=%v", routes)
+	}
+	if len(sleeps) != 5 {
+		t.Fatalf("sleep count=%d", len(sleeps))
+	}
+	for _, delay := range sleeps {
+		if delay < 800*time.Millisecond {
+			t.Fatalf("interval=%s", delay)
+		}
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "201") || strings.Contains(got, "example.invalid") {
+		t.Fatalf("evidence leaked fixture identifier: %s", got)
+	}
+}
+
+func TestSecondaryLeaveProbeUsesSecondaryClientAndPrimaryCleanup(t *testing.T) {
+	var routes []string
+	var tokenAppKeys []string
+	var sleeps []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if appKey, ok := body["app_key"].(string); ok {
+				tokenAppKeys = append(tokenAppKeys, appKey)
+			} else if appKey, ok := body["appKey"].(string); ok {
+				tokenAppKeys = append(tokenAppKeys, appKey)
+			}
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reflect.DeepEqual(body["robotList"], []any{float64(2)}) {
+				t.Fatalf("create body=%#v", body)
+			}
+			writeAdapterJSON(w, `{"code":"ok","groupid":202,"failRobotIds":[]}`)
+		case "/api/v1/robot/group/getGroupInfo":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+		case "/api/v1/robot/group/memberList":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0,"data":{"agentInfoList":[{"agentId":2}]}}}`)
+		case "/api/v1/im/group/quit":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	primary, err := infoflow.NewClient(infoflow.Config{AppKey: "primary", AppSecret: "primary-secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondary, err := infoflow.NewClient(infoflow.Config{AppKey: "secondary", AppSecret: "secondary-secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runSecondaryLeaveProbe(context.Background(), primary, secondary, environment{groupOwner: "owner@example.invalid", agentID: 1, secondaryAgentID: 2, runID: "run", interval: 800 * time.Millisecond}, smokeCase{CaseID: "im.group.leave.secondary", RouteID: "POST_im_group_quit"}, time.Now, func(delay time.Duration) { sleeps = append(sleeps, delay) })
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["secondary_membership_verified"] != true || r.Evidence["secondary_robot_quit"] != true || r.Evidence["primary_final_disband_verified"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	wantRoutes := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/getGroupInfo,/api/v1/robot/group/memberList,/api/v1/auth/app_access_token,/api/v1/im/group/quit,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != wantRoutes {
+		t.Fatalf("routes=%v", routes)
+	}
+	if !reflect.DeepEqual(tokenAppKeys, []string{"primary", "secondary"}) {
+		t.Fatalf("token clients=%v", tokenAppKeys)
+	}
+	if len(sleeps) != 4 {
+		t.Fatalf("sleep count=%d", len(sleeps))
+	}
+	for _, delay := range sleeps {
+		if delay < 800*time.Millisecond {
+			t.Fatalf("interval=%s", delay)
+		}
+	}
+	if got := fmt.Sprint(r.Evidence); strings.Contains(got, "202") || strings.Contains(got, "example.invalid") || strings.Contains(got, "secondary-secret") {
+		t.Fatalf("evidence leaked fixture identifier: %s", got)
+	}
+}
+
+func TestIsolatedLeavePreflightsWithoutCreatingGroup(t *testing.T) {
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, runID: "run"}, smokeCase{CaseID: "im.group.leave.secondary", RouteID: "POST_im_group_quit"}, time.Now, func(time.Duration) {})
+	if r.Status != "blocked" || r.CleanupStatus != "cleanup_not_needed_no_resource_created" || r.Evidence["classification"] != "missing_secondary_bot_identity" {
+		t.Fatalf("result=%#v", r)
+	}
+}
+
+func TestIsolatedAuthEnableDisablesBeforeFinalDisband(t *testing.T) {
+	var routes []string
+	cancelCalls, disbandCalls := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/supportAuth":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		case "/api/v1/robot/group/cancelAuth":
+			cancelCalls++
+			if cancelCalls == 1 {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":451,"errmsg":"settling"}}`)
+			} else {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+			}
+		case "/api/v1/robot/group/disband":
+			disbandCalls++
+			if disbandCalls == 1 {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":451,"errmsg":"settling"}}`)
+			} else {
+				writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+			}
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runIsolatedGroupCase(context.Background(), client, environment{groupOwner: "owner@baidu.com", safeMember: "member@baidu.com", agentID: 1, runID: "run"}, smokeCase{CaseID: "im.group.auth.enable", RouteID: "POST_robot_group_supportAuth"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" {
+		t.Fatalf("result=%#v", r)
+	}
+	want := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/supportAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/disband,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != want {
+		t.Fatalf("routes=%v", routes)
+	}
+}
+
+func TestGroupRestoreProbeRestoresBeforeDisband(t *testing.T) {
+	var routes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes = append(routes, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			writeAdapterJSON(w, `{"code":"ok","data":{"app_access_token":"fixture","expire":3600}}`)
+		case "/api/v1/robot/group/create":
+			writeAdapterJSON(w, `{"code":"ok","groupid":101}`)
+		case "/api/v1/robot/group/updateBulletin", "/api/v1/robot/group/supportAuth", "/api/v1/robot/group/cancelAuth", "/api/v1/robot/group/disband":
+			writeAdapterJSON(w, `{"code":"ok","data":{"errcode":0}}`)
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "app", AppSecret: "secret", BaseURL: server.URL + "/api/v1", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runGroupRestoreProbe(context.Background(), client, environment{groupOwner: "owner@baidu.com", runID: "run"}, smokeCase{CaseID: "go.im.group.restore.probe", RouteID: "probe"}, time.Now, func(time.Duration) {})
+	if r.Status != "passed" || r.CleanupStatus != "completed" || r.Evidence["state_restored_before_disband"] != true {
+		t.Fatalf("result=%#v", r)
+	}
+	want := "/api/v1/auth/app_access_token,/api/v1/robot/group/create,/api/v1/robot/group/updateBulletin,/api/v1/robot/group/supportAuth,/api/v1/robot/group/cancelAuth,/api/v1/robot/group/disband"
+	if strings.Join(routes, ",") != want {
 		t.Fatalf("routes=%v", routes)
 	}
 }

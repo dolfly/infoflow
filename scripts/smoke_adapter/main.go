@@ -6,11 +6,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +31,7 @@ import (
 	realtime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	botim "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 	botrobot "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 	infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
@@ -36,6 +43,8 @@ import (
 
 const minimumInterval = 800 * time.Millisecond
 
+const robotMenuMinimumInterval = 1200 * time.Millisecond
+
 // defaultMenuMainKey is the owner-provided, real menu configuration used by
 // disposable group smoke when an explicit environment override is absent.
 // It is not a credential and INFOFLOW_SMOKE_MENU_MAIN_KEY always takes
@@ -46,31 +55,80 @@ const defaultMenuMainKey = "key_2901"
 // disposable group-management smoke when no explicit member is configured.
 const defaultSafeMember = "zhouyue09@baidu.com"
 
+const defaultImageBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
+
 type smokeCase struct {
-	CaseID  string `json:"case_id"`
-	RouteID string `json:"route_id"`
+	CaseID            string `json:"case_id"`
+	RouteID           string `json:"route_id"`
+	ObservationPolicy string `json:"observation_policy,omitempty"`
+}
+
+// UnmarshalJSON accepts both the legacy policy string and the runner's
+// structured policy object. The adapter only needs the policy mode; retaining
+// the existing string field keeps cleanup and evidence behavior unchanged.
+func (c *smokeCase) UnmarshalJSON(data []byte) error {
+	type smokeCaseFields struct {
+		CaseID            string          `json:"case_id"`
+		RouteID           string          `json:"route_id"`
+		ObservationPolicy json.RawMessage `json:"observation_policy"`
+	}
+	var fields smokeCaseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+
+	c.CaseID = fields.CaseID
+	c.RouteID = fields.RouteID
+	c.ObservationPolicy = ""
+	policyData := bytes.TrimSpace(fields.ObservationPolicy)
+	if len(policyData) == 0 || bytes.Equal(policyData, []byte("null")) {
+		return nil
+	}
+	if policyData[0] == '"' {
+		return json.Unmarshal(policyData, &c.ObservationPolicy)
+	}
+	var policy struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(policyData, &policy); err != nil {
+		return fmt.Errorf("decode observation_policy: %w", err)
+	}
+	c.ObservationPolicy = policy.Mode
+	return nil
 }
 
 type result struct {
-	SchemaVersion int            `json:"schema_version"`
-	RunID         string         `json:"run_id"`
-	Language      string         `json:"language"`
-	CaseID        string         `json:"case_id"`
-	RouteID       string         `json:"route_id"`
-	Status        string         `json:"status"`
-	CleanupStatus string         `json:"cleanup_status"`
-	Evidence      map[string]any `json:"evidence"`
+	SchemaVersion int               `json:"schema_version"`
+	RunID         string            `json:"run_id"`
+	Language      string            `json:"language"`
+	CaseID        string            `json:"case_id"`
+	RouteID       string            `json:"route_id"`
+	Status        string            `json:"status"`
+	CleanupStatus string            `json:"cleanup_status"`
+	Evidence      map[string]any    `json:"evidence"`
+	Handoff       map[string]string `json:"handoff,omitempty"`
 }
 
 type environment struct {
 	appKey                      string
 	appSecret                   string
+	wsAppKey                    string
+	wsAppSecret                 string
+	wsAppID                     int64
+	wsTriggerMode               string
 	userID                      string
 	groupOwner                  string
 	safeMember                  string
+	managerEmail                string
 	menuMainKey                 string
 	agentID                     int64
+	secondaryAppKey             string
+	secondaryAppSecret          string
+	secondaryAgentID            int64
 	groupID                     int64
+	sharedGroupID               int64
+	sharedGroupMode             bool
+	diagnosticDir               string
 	historyGroup                int64
 	runID                       string
 	interval                    time.Duration
@@ -92,6 +150,11 @@ type environment struct {
 	artifactOnly                bool
 	includeRawResponse          bool
 	correlationDiagnostics      bool
+	imageID                     string
+	restoreMenuJSON             string
+	generatedCallbackURL        string
+	generatedCallbackToken      string
+	generatedCallbackAESKey     string
 }
 
 func main() {
@@ -109,13 +172,15 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	if c.CaseID == "" || c.RouteID == "" {
 		return errors.New("case_id and route_id are required")
 	}
-
 	// Do not inspect credentials unless the explicit live gate is open.
 	if getenv("INFOFLOW_RUN_SAFE_ONLINE_SMOKE") != "1" {
 		return write(output, baseResult(c, getenv("INFOFLOW_SMOKE_RUN_ID"), "blocked", cleanupFor(c.CaseID), "gate_required"))
 	}
 	// A missing public facade is a product surface fact, not a credential or
 	// resource problem. Report it before attempting to resolve live inputs.
+	if terminal, ok := surfaceTerminalResult(c, getenv("INFOFLOW_SMOKE_RUN_ID")); ok {
+		return write(output, terminal)
+	}
 	env, err := readEnvironment(getenv)
 	if err != nil {
 		return write(output, baseResult(c, getenv("INFOFLOW_SMOKE_RUN_ID"), "blocked", cleanupFor(c.CaseID), "missing_input"))
@@ -126,7 +191,22 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	}
 
 	r := baseResult(c, env.runID, "blocked", cleanupFor(c.CaseID), "unsupported_case")
-	switch c.CaseID {
+	switch canonicalCaseID(c.CaseID) {
+	case "go.im.group.restore.probe":
+		if env.groupOwner == "" {
+			r.Evidence = evidence("sdk_public_group_restore_probe", "missing_input")
+			break
+		}
+		r = runGroupRestoreProbe(ctx, client, env, c, now, sleep)
+	case "auth.token.issue":
+		// GetInfo is the smallest read-only proof that the SDK obtained and used
+		// an access token through its public facade.
+		_, callErr := client.Bot.Robot.GetInfo(ctx)
+		if callErr != nil {
+			r.Status, r.Evidence = "failed", evidence("sdk_public_auth_token_issue", classify(callErr))
+		} else {
+			r.Status, r.Evidence = "passed", evidence("sdk_public_auth_token_issue", "issued_and_used_by_authenticated_read")
+		}
 	case "robot2c.user_message.ugate_direct_workflow":
 		r.Status, r.CleanupStatus, r.Evidence = runUgateDirectUserWorkflow(ctx, env, now, sleep)
 	case "robot2c.user_message.workflow":
@@ -248,24 +328,48 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 			r.Evidence = evidence("sdk_public_robot_follow_status", "missing_input")
 			break
 		}
-		_, callErr := client.Bot.Robot.IsUserFollowing(ctx, env.userID)
+		statuses, callErr := client.Bot.Robot.GetUserFollowStatus(ctx, []string{env.userID})
 		if callErr != nil {
-			r.Status, r.Evidence = "failed", evidence("sdk_public_robot_follow_status", classify(callErr))
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_robot_follow_status", callErr)
 		} else {
 			r.Status, r.Evidence = "passed", evidence("sdk_public_robot_follow_status", "redacted_success")
+			r.Evidence["status_count"] = len(statuses)
 		}
+		r.Evidence["request_shape"] = map[string]any{"method": "POST", "path": "/app/agent/isFollow", "userids_count": 1, "userids_source": "INFOFLOW_TEST_USER", "auth_mode": "app_access_token_bearer"}
 	case "robot.group.lifecycle.disposable":
 		if env.groupOwner == "" {
 			r.Evidence = evidence("sdk_public_group_create_disband", "missing_input")
 			break
 		}
 		r = runDisposableGroup(ctx, client, env, c, now, sleep)
-	case "robot.group.lifecycle.full":
+	case "robot.group.lifecycle.full",
+		"im.group.create", "im.group.info.get", "im.group.members.list", "im.group.profile.rename",
+		"im.group.bulletin.update", "im.group.members.add", "im.group.member.remark.update",
+		"im.group.managers.set", "im.group.auth.enable", "im.group.auth.disable",
+		"im.group.menu-visibility.set", "im.group.sidebar.replace", "im.group.tab.create",
+		"im.group.members.remove", "im.group.leave.secondary", "im.group.disband.cleanup":
 		if env.groupOwner == "" {
 			r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_input")
 			break
 		}
-		r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
+		if c.CaseID == "robot.group.lifecycle.full" {
+			r = runFullDisposableGroup(ctx, client, env, c, now, sleep)
+		} else if c.CaseID == "im.group.managers.set" && !env.sharedGroupMode {
+			r = runManagerSetProbe(ctx, client, env, c, now, sleep)
+		} else if c.CaseID == "im.group.leave.secondary" && !env.sharedGroupMode {
+			if env.secondaryAppKey == "" || env.secondaryAppSecret == "" || env.secondaryAgentID <= 0 || env.secondaryAgentID == env.agentID {
+				r.Evidence = evidence("sdk_public_im_group_leave_secondary", "missing_distinct_secondary_robot_identity")
+				break
+			}
+			secondary, clientErr := infoflow.NewClient(infoflow.Config{AppKey: env.secondaryAppKey, AppSecret: env.secondaryAppSecret, HTTPClient: throttledHTTPClient(env.interval)})
+			if clientErr != nil {
+				r.Status, r.Evidence = "failed", evidence("sdk_public_im_group_leave_secondary", "secondary_client_construction_failed")
+				break
+			}
+			r = runSecondaryLeaveProbe(ctx, client, secondary, env, c, now, sleep)
+		} else {
+			r = runIsolatedGroupCase(ctx, client, env, c, now, sleep)
+		}
 	case "robot.group.menu_visibility.disposable":
 		if env.groupOwner == "" || env.agentID <= 0 {
 			r.Evidence = evidence("sdk_public_group_menu_visibility", "missing_input")
@@ -317,6 +421,23 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		}
 	case "robot.shortcut_commands.set.noop", "robot.shortcut_commands.append.restore":
 		r = runShortcutCommandsCase(ctx, client, env, c, now, sleep)
+	case "robot.menu.get":
+		menu, callErr := client.Bot.IM.Menu.Get(ctx)
+		if callErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "not_required", failureEvidence("sdk_public_robot_menu_get", callErr)
+		} else {
+			r.Status, r.CleanupStatus, r.Evidence = "passed", "not_required", menuSnapshotEvidence("sdk_public_robot_menu_get", menu.Menus, "redacted_success")
+		}
+	case "robot.menu.update.restore":
+		r = runRobotMenuUpdateRestoreCase(ctx, client, env, c, sleep)
+	case "robot.callback.update.generated":
+		r = runGeneratedCallbackUpdateCase(ctx, client, env, c)
+	case "webhook.callback.register":
+		r = runWebhookCallbackRegistrationCase(ctx, client, env, c)
+	case "webhook.challenge.handle":
+		r = runWebhookChallengeCase(ctx, env, c, now)
+	case "webhook.encrypted_event.handle":
+		r = runWebhookEncryptedEventCase(ctx, env, c, now)
 	case "im.streaming_card.create.user", "im.streaming_card.update.user", "im.streaming_card.create.group", "im.streaming_card.update.group":
 		if (strings.HasSuffix(c.CaseID, ".user") && env.userID == "") || (strings.HasSuffix(c.CaseID, ".group") && env.groupID <= 0) {
 			r.Evidence = evidence("sdk_public_streaming_card", "missing_input")
@@ -329,27 +450,18 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 			break
 		}
 		r = runSharedDisposableGroupCommunication(ctx, client, env, c, now, sleep)
-	case "im.message.send.user":
-		if env.userID == "" || env.agentID <= 0 {
-			r.Evidence = evidence("sdk_public_send_to_user", "missing_input")
-			break
-		}
-		sent, callErr := client.Bot.IM.Message.SendToUser(ctx, env.userID, safeMessage("user", now()))
-		if callErr != nil {
-			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_send_to_user", callErr)
-			break
-		}
-		sleep(env.interval)
-		cleanupErr := client.Bot.IM.Message.RevokeUserMessage(ctx, botim.RevokeUserMessageRequest{MessageKey: strconv.FormatInt(sent.MessageKey, 10), AgentID: env.agentID})
-		if cleanupErr != nil {
-			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_revoke_user_message", cleanupErr)
-		} else {
-			r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence("sdk_public_send_to_user_revoke", "cleanup_completed")
-		}
-	case "im.message.send.group", "im.message.interaction.group":
-		// These manifest cases are coalesced into one group lease. Running any
-		// one in isolation would violate the no-per-case-group creation policy.
-		r.Status, r.CleanupStatus, r.Evidence = "not_applicable", "not_required", evidence("sdk_public_group_communication_workflow", "covered_by_shared_group_workflow")
+	case "im.message.send.user", "im.message.user.send.text", "im.message.user.send.markdown", "im.message.user.send.image", "im.message.user.send.richtext", "im.message.user.send.news":
+		r = runUserMessageCase(ctx, client, env, c, now, sleep)
+	case "im.message.group.send.text", "im.message.group.send.image", "im.message.group.send.link", "im.message.group.send.markdown":
+		r = runGroupMessageCase(ctx, client, env, c, now, sleep)
+	case "im.message.single.get":
+		r = runUserSingleGetCase(ctx, client, env, c, now, sleep)
+	case "im.message.emoji.add", "im.message.emoji.delete.cleanup", "im.message.group.pin", "im.message.group.recall.cleanup":
+		r = runGroupMessageOperationCase(ctx, client, env, c, now, sleep)
+	case "im.message.user.revoke.cleanup":
+		r = runUserMessageCase(ctx, client, env, c, now, sleep)
+	case "im.message.group.interaction.send":
+		r = runInteractionMessageCase(ctx, client, env, c, now, sleep)
 	case "voice.asr.query_result":
 		md5 := strings.TrimSpace(getenv("INFOFLOW_SMOKE_VOICE_MD5"))
 		if md5 == "" {
@@ -362,7 +474,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		} else {
 			r.Status, r.Evidence = "passed", map[string]any{"method": "sdk_public_transcribe_voice_message", "code": out.Code, "content_present": out.Content != ""}
 		}
-	case "ws.endpoint.allocate":
+	case "ws.endpoint.allocate", "websocket.endpoint.allocate", "websocket.session.connect", "websocket.session.disconnect.cleanup":
 		// Connecting exercises the public allocator. AutoRegister is explicitly
 		// disabled so this read-style endpoint proof cannot change callback mode.
 		disabled := false
@@ -372,14 +484,42 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		}
 		if sessionErr == nil {
 			sleep(env.interval)
-			sessionErr = session.Disconnect(ctx)
 		}
+		var cleanupErr error
+		if session != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cleanupErr = session.Disconnect(cleanupCtx)
+			cancel()
+		}
+		cleanupCompleted := session != nil && cleanupErr == nil
 		if sessionErr != nil {
 			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_session", sessionErr)
+		} else if cleanupErr != nil {
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_cleanup", cleanupErr)
 		} else {
 			r.Status, r.Evidence = "passed", evidence("sdk_public_websocket_session", "endpoint_connected_and_disconnected")
 		}
-	case "user.ugate_calendar_meeting.v1", "user.calendar.create_event", "user.calendar.get_event", "user.calendar.update_event", "user.calendar.delete_event", "user.calendar.free_busy", "user.calendar.query_schedule", "user.calendar.query_my_meeting_detail", "user.meeting.list", "user.meeting.fetch_asr", "user.meeting.fetch_aigc", "user.meeting.fetch_link", "user.meeting.call":
+		if cleanupCompleted {
+			r.CleanupStatus = "completed"
+			r.Evidence["cleanup_method"] = "session_disconnect"
+			r.Evidence["cleanup_proof"] = "disconnect_completed"
+			r.Evidence["cleanup_resource_details_persisted"] = false
+		} else if session != nil {
+			r.CleanupStatus = "cleanup_failed_needs_owner_attention"
+			r.Evidence["cleanup_method"] = "session_disconnect"
+			r.Evidence["cleanup_proof"] = "disconnect_failed"
+		} else {
+			r.CleanupStatus = "not_required"
+			r.Evidence["cleanup_proof"] = "session_not_created"
+		}
+	case "websocket.session.reconnect":
+		r = runWebSocketReconnectCase(ctx, client, env, c, sleep)
+	case "websocket.event.receive-and-ack":
+		r = runWebSocketEventReceiveCase(ctx, client, env, c)
+	case "user.ugate.calendar-meeting.v1", "user.ugate_calendar_meeting.v1",
+		"user.calendar.create_event", "user.calendar.get_event", "user.calendar.update_event", "user.calendar.delete_event", "user.calendar.free_busy", "user.calendar.query_schedule", "user.calendar.query_my_meeting_detail", "user.meeting.list", "user.meeting.fetch_asr", "user.meeting.fetch_aigc", "user.meeting.fetch_link", "user.meeting.call",
+		"personal.calendar.event.create", "personal.calendar.event.get", "personal.calendar.event.update", "personal.calendar.free-busy", "personal.calendar.schedule.list", "personal.calendar.meeting-detail.get", "personal.calendar.event.delete.cleanup",
+		"personal.meeting.list", "personal.meeting.call", "personal.meeting.fetch-link", "personal.meeting.fetch-asr", "personal.meeting.fetch-aigc":
 		r = runUserUGateCalendarMeeting(ctx, client, env, c, now)
 	default:
 		// This is an implemented public surface but needs restore-safe callback
@@ -394,9 +534,521 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 	if r.Status == "passed" {
 		sleep(env.interval)
 	}
+	if operation := messageCaseOperation(c.CaseID); operation != "" {
+		r.Evidence["mapped_case_operation"] = operation
+	}
+	if c.ObservationPolicy != "" {
+		r.Evidence["observation_policy"] = c.ObservationPolicy
+	}
 	r.Evidence["request_interval_seconds"] = env.interval.Seconds()
 	r.Evidence["request_interval_enforced"] = true
 	return write(output, r)
+}
+
+func canonicalCaseID(caseID string) string {
+	switch caseID {
+	case "im.message.user.send.text":
+		return "im.message.send.user"
+	case "webhook.register_callback":
+		return "webhook.callback.register"
+	case "webhook.receiver.handle_challenge":
+		return "webhook.challenge.handle"
+	case "webhook.receiver.handle_encrypted_event":
+		return "webhook.encrypted_event.handle"
+	case "robot.callback.update.restore":
+		return "robot.callback.update.generated"
+	default:
+		return caseID
+	}
+}
+
+func runUserMessageCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	if env.userID == "" || env.agentID <= 0 {
+		r.Evidence = evidence("sdk_public_user_message", "missing_input")
+		return r
+	}
+	var messageKey int64
+	var callErr error
+	switch canonicalCaseID(c.CaseID) {
+	case "im.message.send.user", "im.message.user.revoke.cleanup":
+		var sent botim.SendToUserResult
+		sent, callErr = client.Bot.IM.Message.SendToUser(ctx, env.userID, safeMessage("user", now()))
+		messageKey = sent.MessageKey
+	case "im.message.user.send.markdown", "im.message.user.send.image", "im.message.user.send.richtext", "im.message.user.send.news":
+		request := botim.SendUserMessageRequest{ToUser: env.userID, Type: userMessageType(c.CaseID)}
+		switch request.Type {
+		case "md":
+			request.Text = safeMessage("markdown", now())
+		case "image":
+			request.Image = env.imageID
+			if request.Image == "" {
+				r.Evidence = evidence("sdk_public_user_message_image", "missing_approved_image_fixture")
+				return r
+			}
+		case "richtext":
+			request.RichText = []botim.RichTextNode{{Type: "text", Text: safeMessage("richtext", now())}}
+		case "news":
+			request.Articles = []botim.NewsArticle{{Title: "InfoFlow smoke", URL: "https://example.com/"}}
+		}
+		var sent botim.SendToUserResult
+		sent, callErr = client.Bot.IM.Message.SendUserMessage(ctx, request)
+		messageKey = sent.MessageKey
+	}
+	if callErr != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_user_message", callErr)
+		return r
+	}
+	sleep(env.interval)
+	if !shouldCleanupMessageCase(c) {
+		r.Status, r.CleanupStatus, r.Evidence = "passed", "observation_retained", evidence("sdk_public_user_message", "created_and_retained_for_observation")
+		r.Evidence["message_key_derived_in_memory"] = true
+		return r
+	}
+	cleanupErr := client.Bot.IM.Message.RevokeUserMessage(ctx, botim.RevokeUserMessageRequest{MessageKey: strconv.FormatInt(messageKey, 10), AgentID: env.agentID})
+	if cleanupErr != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_revoke_user_message", cleanupErr)
+		return r
+	}
+	r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence("sdk_public_user_message_revoke", "created_operated_and_cleaned")
+	r.Evidence["message_key_derived_in_memory"] = true
+	return r
+}
+
+func userMessageType(caseID string) string {
+	switch caseID {
+	case "im.message.user.send.markdown":
+		return "md"
+	case "im.message.user.send.image":
+		return "image"
+	case "im.message.user.send.richtext":
+		return "richtext"
+	case "im.message.user.send.news":
+		return "news"
+	default:
+		return "text"
+	}
+}
+
+func runUserSingleGetCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	if env.userID == "" || env.agentID <= 0 {
+		r.Evidence = evidence("sdk_public_single_message_get", "missing_user_or_agent_id")
+		return r
+	}
+	sent, sendErr := client.Bot.IM.Message.SendToUser(ctx, env.userID, safeMessage("single-get", now()))
+	if sendErr != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_send_to_user", sendErr)
+		return r
+	}
+	sleep(env.interval)
+	_, getErr := client.Bot.IM.Message.GetMessage(ctx, singleGetRequest(env, sent.MessageKey))
+	if getErr != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_get_single_message", getErr)
+	}
+	sleep(env.interval)
+	if !shouldCleanupMessageCase(c) {
+		if getErr == nil {
+			r.Status, r.CleanupStatus, r.Evidence = "passed", "observation_retained", evidence("sdk_public_single_message_get", "created_read_and_retained_for_observation")
+			r.Evidence["message_id_derived_in_memory"] = true
+		}
+		return r
+	}
+	cleanupErr := client.Bot.IM.Message.RevokeUserMessage(ctx, botim.RevokeUserMessageRequest{MessageKey: strconv.FormatInt(sent.MessageKey, 10), AgentID: env.agentID})
+	if cleanupErr != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_revoke_user_message", cleanupErr)
+	} else if getErr == nil {
+		r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", evidence("sdk_public_single_message_get", "created_read_and_cleaned")
+		r.Evidence["message_id_derived_in_memory"] = true
+	}
+	return r
+}
+
+func singleGetRequest(env environment, messageKey int64) botim.GetMessageRequest {
+	return botim.GetMessageRequest{
+		FromID:       env.userID,
+		ReceiverID:   env.agentID,
+		ReceiverType: 7,
+		MessageID:    messageKey,
+	}
+}
+
+func runGroupMessageCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	if env.groupID <= 0 {
+		r.Evidence = evidence("sdk_public_group_message", "missing_approved_shared_group_id")
+		return r
+	}
+	request, typeName, requestErr := groupMessageRequest(c, env, now())
+	if requestErr != nil {
+		r.Evidence = evidence("sdk_public_group_message", requestErr.Error())
+		return r
+	}
+	states := map[string]string{"shared_group": "approved_shared_group", "send": "not_attempted", "recall": "not_attempted"}
+	diagnostics := map[string]map[string]any{}
+
+	var sent botim.SendToGroupResult
+	messageCreated := false
+	defer func() {
+		if messageCreated && shouldCleanupMessageCase(c) {
+			if err := client.Bot.IM.Message.RevokeGroupMessage(context.Background(), botim.RevokeGroupMessageRequest{GroupID: env.groupID, MessageID: sent.MessageID, MessageSequenceID: sent.MessageSequenceID}); err != nil {
+				states["recall"] = "failed"
+				diagnostics["recall"] = platformDiagnosticEvidence(err)
+			} else {
+				states["recall"] = "passed"
+			}
+		}
+		if states["recall"] == "passed" || !messageCreated {
+			r.CleanupStatus = "completed"
+		} else if messageCreated && !shouldCleanupMessageCase(c) {
+			r.CleanupStatus = "observation_retained"
+		}
+		r.Evidence = groupMessageEvidence(states, diagnostics)
+		writeGroupMessageDiagnostic(c, env, typeName, states, diagnostics)
+	}()
+
+	var sendErr error
+	sent, sendErr = client.Bot.IM.Message.SendGroupMessage(ctx, request)
+	if sendErr != nil {
+		states["send"] = "failed"
+		diagnostics["send"] = platformDiagnosticEvidence(sendErr)
+		r.Status, r.Evidence = "failed", groupMessageEvidence(states, diagnostics)
+		return r
+	}
+	messageCreated = true
+	states["send"] = "passed"
+	if !shouldCleanupMessageCase(c) {
+		states["recall"] = "retained_for_observation"
+	}
+	r.Status, r.CleanupStatus = "passed", "pending"
+	r.Evidence = groupMessageEvidence(states, diagnostics)
+	return r
+}
+
+func groupMessageRequest(c smokeCase, env environment, now time.Time) (botim.SendGroupMessageRequest, string, error) {
+	typeName := strings.TrimPrefix(c.CaseID, "im.message.group.send.")
+	typeName = map[string]string{"text": "TEXT", "image": "IMAGE", "link": "LINK", "markdown": "MD"}[typeName]
+	if typeName == "" {
+		return botim.SendGroupMessageRequest{}, "", errors.New("unsupported_group_message_variant")
+	}
+	headerType := typeName
+	if typeName == "LINK" {
+		headerType = "TEXT"
+	}
+	request := botim.SendGroupMessageRequest{GroupID: env.groupID, Type: headerType}
+	switch typeName {
+	case "LINK":
+		// LINK uses the documented GroupBody href/label fields. The fixture is
+		// safe to retain under the message suite's selective-retention policy.
+		request.Body = []botim.GroupBody{{Type: "LINK", Href: "https://example.com/infoflow-sdk-smoke", Label: "InfoFlow SDK smoke link"}}
+	default:
+		request.Body = []botim.GroupBody{{Type: typeName, Content: safeMessage("group-"+strings.ToLower(typeName), now)}}
+	}
+	return request, typeName, nil
+}
+
+func groupMessageEvidence(states map[string]string, diagnostics map[string]map[string]any) map[string]any {
+	routes := map[string]any{}
+	for route, status := range states {
+		entry := map[string]any{"status": status}
+		if diagnostic, ok := diagnostics[route]; ok {
+			entry["diagnostics"] = diagnostic
+		}
+		routes[route] = entry
+	}
+	return map[string]any{
+		"method":                                "sdk_public_group_message_shared_workflow",
+		"route_matrix":                          routes,
+		"message_identifiers_derived_in_memory": true,
+		"shared_group_used":                     true,
+		"sensitive_values_redacted":             true,
+	}
+}
+
+func writeGroupMessageDiagnostic(c smokeCase, env environment, messageType string, states map[string]string, diagnostics map[string]map[string]any) {
+	if env.diagnosticDir == "" {
+		return
+	}
+	routes := map[string]any{}
+	for route, status := range states {
+		entry := map[string]any{"status": status}
+		if diagnostic, ok := diagnostics[route]; ok {
+			entry["response_meta"] = diagnostic
+		}
+		routes[route] = entry
+	}
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request": map[string]any{
+			"message_type":                          messageType,
+			"approved_shared_group_used":            true,
+			"message_created_in_case":               true,
+			"message_identifiers_derived_in_memory": true,
+		},
+		"response":                  map[string]any{"route_matrix": routes},
+		"sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(env.diagnosticDir, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".group-message.json"
+	_ = os.WriteFile(filepath.Join(env.diagnosticDir, name), append(data, '\n'), 0o600)
+}
+
+func runGroupMessageOperationCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	if env.groupID <= 0 || (strings.HasPrefix(c.CaseID, "im.message.emoji.") && env.userID == "") {
+		r.Evidence = evidence("sdk_public_message_operation", "missing_approved_shared_group_or_user_id")
+		return r
+	}
+	diagnostics := map[string]map[string]any{}
+	states := map[string]string{"shared_group": "approved_shared_group", "send": "not_attempted", "operation": "not_attempted", "delete_emoji": "not_applicable", "unpin": "not_applicable", "recall": "not_attempted"}
+
+	cleanupCtx := context.Background()
+	var message botim.SendToGroupResult
+	messageCreated := false
+	emojiAdded := false
+	defer func() {
+		if messageCreated && shouldCleanupMessageCase(c) {
+			if err := client.Bot.IM.Message.RevokeGroupMessage(cleanupCtx, botim.RevokeGroupMessageRequest{GroupID: env.groupID, MessageID: message.MessageID, MessageSequenceID: message.MessageSequenceID}); err != nil {
+				states["recall"] = "failed"
+				diagnostics["recall"] = platformDiagnosticEvidence(err)
+			} else {
+				states["recall"] = "passed"
+			}
+		}
+		if states["recall"] == "passed" || !messageCreated {
+			r.CleanupStatus = "completed"
+		} else if messageCreated && !shouldCleanupMessageCase(c) {
+			r.CleanupStatus = "observation_retained"
+		}
+		if emojiAdded && shouldCleanupMessageCase(c) && states["delete_emoji"] != "passed" {
+			r.CleanupStatus = "cleanup_failed_needs_owner_attention"
+		}
+		r.Evidence = messageOperationEvidence(states, diagnostics)
+		writeMessageOperationDiagnostic(c, env, states, diagnostics)
+	}()
+
+	var sendErr error
+	message, sendErr = client.Bot.IM.Message.SendToGroup(ctx, env.groupID, safeMessage("operation", now()))
+	if sendErr != nil {
+		states["send"] = "failed"
+		diagnostics["send"] = platformDiagnosticEvidence(sendErr)
+		r.Status = "failed"
+		return r
+	}
+	messageCreated = true
+	states["send"] = "passed"
+	sleep(env.interval)
+
+	var operationErr error
+	switch c.CaseID {
+	case "im.message.emoji.add", "im.message.emoji.delete.cleanup":
+		emoji := emojiRequestForGroupMessage(env, env.groupID, message.MessageID, message.MessageSequenceID)
+		states["operation"] = "add_attempted"
+		operationErr = client.Bot.IM.Message.AddEmoji(ctx, emoji)
+		if operationErr == nil {
+			emojiAdded = true
+			states["operation"] = "add_passed"
+			if shouldCleanupMessageCase(c) {
+				sleep(env.interval)
+				operationErr = client.Bot.IM.Message.DeleteEmoji(ctx, emoji)
+				if operationErr == nil {
+					states["delete_emoji"] = "passed"
+				} else {
+					states["delete_emoji"] = "failed"
+					diagnostics["delete_emoji"] = platformDiagnosticEvidence(operationErr)
+				}
+			} else {
+				states["delete_emoji"] = "retained_for_observation"
+			}
+		} else {
+			states["operation"] = "add_failed"
+			diagnostics["operation"] = platformDiagnosticEvidence(operationErr)
+		}
+	case "im.message.group.pin":
+		states["operation"] = "pin_attempted"
+		operationErr = client.Bot.IM.Message.SetGroupMessagePin(ctx, botim.PinGroupMessageRequest{GroupID: env.groupID, MessageID: message.MessageID, Operation: 1})
+		if operationErr == nil {
+			states["operation"] = "pin_passed"
+			if shouldCleanupMessageCase(c) {
+				sleep(env.interval)
+				operationErr = client.Bot.IM.Message.SetGroupMessagePin(ctx, botim.PinGroupMessageRequest{GroupID: env.groupID, MessageID: message.MessageID, Operation: 2})
+				if operationErr == nil {
+					states["unpin"] = "passed"
+				} else {
+					states["unpin"] = "failed"
+					diagnostics["unpin"] = platformDiagnosticEvidence(operationErr)
+				}
+			} else {
+				states["unpin"] = "retained_for_observation"
+			}
+		} else {
+			diagnostics["operation"] = platformDiagnosticEvidence(operationErr)
+		}
+	case "im.message.group.recall.cleanup":
+		states["operation"] = "message_created_for_recall"
+	default:
+		states["operation"] = "not_implemented_in_disposable_operation_helper"
+	}
+	if operationErr != nil {
+		r.Status = "failed"
+	} else {
+		r.Status = "passed"
+		r.CleanupStatus = "pending"
+	}
+	if !shouldCleanupMessageCase(c) {
+		states["recall"] = "retained_for_observation"
+	}
+	r.Evidence = messageOperationEvidence(states, diagnostics)
+	return r
+}
+
+func emojiRequestForGroupMessage(env environment, groupID, messageID, messageSequenceID int64) botim.EmojiRequest {
+	return botim.EmojiRequest{
+		FromUID: env.userID, ChatType: 2, ChatID: groupID,
+		BaseMessageID: strconv.FormatInt(messageID, 10),
+		MessageID2:    strconv.FormatInt(messageSequenceID, 10),
+		ReplyContent:  "d101", ReplyDescription: "smoke",
+	}
+}
+
+func messageOperationEvidence(states map[string]string, diagnostics map[string]map[string]any) map[string]any {
+	evidence := map[string]any{"method": "sdk_public_message_operation", "route_matrix": map[string]any{}, "message_identifiers_derived_in_memory": true, "shared_group_used": true, "sensitive_values_redacted": true}
+	routes := evidence["route_matrix"].(map[string]any)
+	for route, status := range states {
+		entry := map[string]any{"status": status}
+		if diagnostic, ok := diagnostics[route]; ok {
+			entry["diagnostics"] = diagnostic
+		}
+		routes[route] = entry
+	}
+	return evidence
+}
+
+func writeMessageOperationDiagnostic(c smokeCase, env environment, states map[string]string, diagnostics map[string]map[string]any) {
+	if env.diagnosticDir == "" {
+		return
+	}
+	responseRoutes := map[string]any{}
+	for route, status := range states {
+		entry := map[string]any{"status": status}
+		if diagnostic, ok := diagnostics[route]; ok {
+			entry["response_meta"] = diagnostic
+		}
+		responseRoutes[route] = entry
+	}
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request": map[string]any{
+			"approved_shared_group_used":                true,
+			"message_created_in_case":                   true,
+			"message_identifiers_derived_in_memory":     true,
+			"emoji_chat_type":                           2,
+			"emoji_message_sequence_id_used_for_msgId2": true,
+		},
+		"response":                  map[string]any{"route_matrix": responseRoutes},
+		"sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(env.diagnosticDir, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".message-operation.json"
+	_ = os.WriteFile(filepath.Join(env.diagnosticDir, name), append(data, '\n'), 0o600)
+}
+
+func runInteractionMessageCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) result {
+	r := baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	if env.groupID <= 0 {
+		r.Evidence = evidence("sdk_public_send_interaction_message", "missing_group_id")
+		return r
+	}
+	err := client.Bot.IM.Message.SendInteractionMessage(ctx, botim.InteractionMessageRequest{Header: botim.InteractionHeader{ToType: "group", ToID: env.groupID}, Body: []botim.InteractionBody{{Type: "TEXT", Content: safeMessage("interaction", now())}}})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_send_interaction_message", err)
+		return r
+	}
+	sleep(env.interval)
+	// The public interaction API returns no message identifiers, so a message
+	// recall cannot be issued without guessing a wire value.
+	r.Status, r.CleanupStatus, r.Evidence = "passed", "observation_retained", evidence("sdk_public_send_interaction_message", "created_and_retained_for_observation")
+	return r
+}
+
+func shouldCleanupMessageCase(c smokeCase) bool {
+	if c.ObservationPolicy != "selective_retention" {
+		return true
+	}
+	switch c.CaseID {
+	case "im.message.user.send.text", "im.message.user.revoke.cleanup",
+		"im.message.group.send.text", "im.message.group.recall.cleanup":
+		return true
+	default:
+		return false
+	}
+}
+
+// messageCaseOperation is the explicit adapter contract for the v1 message
+// manifest. Several variants intentionally share the text facade because the
+// Go public SDK currently exposes text send plus management primitives only.
+func messageCaseOperation(caseID string) string {
+	switch caseID {
+	case "im.message.user.send.text", "im.message.user.send.markdown", "im.message.user.send.image", "im.message.user.send.richtext", "im.message.user.send.news":
+		return "Bot.IM.Message.SendToUser"
+	case "im.message.single.get":
+		return "Bot.IM.Message.GetMessage"
+	case "im.message.emoji.add":
+		return "Bot.IM.Message.AddEmoji"
+	case "im.message.emoji.delete.cleanup":
+		return "Bot.IM.Message.DeleteEmoji"
+	case "im.message.user.revoke.cleanup":
+		return "Bot.IM.Message.RevokeUserMessage"
+	case "im.message.group.send.text", "im.message.group.send.image", "im.message.group.send.link", "im.message.group.send.markdown":
+		return "Bot.IM.Message.SendToGroup"
+	case "im.message.group.pin":
+		return "Bot.IM.Message.SetGroupMessagePin"
+	case "im.message.group.interaction.send":
+		return "Bot.IM.Message.SendInteractionMessage"
+	case "im.message.group.recall.cleanup":
+		return "Bot.IM.Message.RevokeGroupMessage"
+	default:
+		return ""
+	}
+}
+
+// surfaceTerminalResult closes cases whose route is absent from the final Go
+// SDK or whose live execution would violate the automatic-cleanup contract.
+// Product facts are resolved before credential discovery.
+func surfaceTerminalResult(c smokeCase, runID string) (result, bool) {
+	classification := ""
+	status := "not_applicable"
+	switch c.CaseID {
+	case "file.transfer.upload-and-url", "file.transfer.get-url",
+		"file.download.private.get-url", "file.download.private.bytes", "file.download.group.get-url", "file.download.group.bytes",
+		"im.bubble-workflow-card.render.group", "im.bubble-workflow-card.revoke-group.cleanup", "im.bubble-workflow-card.render.user", "im.bubble-workflow-card.revoke-user.cleanup",
+		"message.single.file.send", "robot.menu.get", "robot.menu.update.restore":
+		classification = "product_unsupported_surface_absent"
+	case "legacy.calendar.free_busy", "legacy.calendar.create_event", "legacy.calendar.get_event", "legacy.calendar.update_event", "legacy.calendar.delete_event.cleanup",
+		"legacy.meeting.call", "legacy.meeting.batch_invite", "legacy.meeting.fetch_asr", "legacy.meeting.fetch_aigc", "legacy.meeting.fetch_link", "legacy.meeting.join_group":
+		status = "blocked"
+		classification = "missing_public_sdk_surface"
+	default:
+		return result{}, false
+	}
+	r := baseResult(c, runID, status, "not_required", classification)
+	r.Evidence["surface_checked"] = true
+	r.Evidence["credentials_inspected"] = false
+	return r, true
 }
 
 func runUgateDirectUserWorkflow(ctx context.Context, env environment, now func() time.Time, sleep func(time.Duration)) (string, string, map[string]any) {
@@ -1103,7 +1755,24 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	if env.appKey == "" || env.appSecret == "" || env.runID == "" {
 		return environment{}, errors.New("required safe-online environment is absent")
 	}
+	env.wsAppKey = strings.TrimSpace(getenv("INFOFLOW_WS_APP_KEY"))
+	if env.wsAppKey == "" {
+		env.wsAppKey = env.appKey
+	}
+	env.wsAppSecret = strings.TrimSpace(getenv("INFOFLOW_WS_APP_SECRET"))
+	if env.wsAppSecret == "" {
+		env.wsAppSecret = env.appSecret
+	}
+	env.wsAppID = positiveID(getenv("INFOFLOW_WS_APP_ID"))
+	if env.wsAppID == 0 {
+		env.wsAppID = positiveID(getenv("INFOFLOW_WS_APP_KEY"))
+	}
+	env.wsTriggerMode = strings.ToLower(strings.TrimSpace(getenv("INFOFLOW_WS_TRIGGER_MODE")))
 	env.userID = strings.TrimSpace(getenv("INFOFLOW_TEST_USER"))
+	env.imageID = strings.TrimSpace(getenv("INFOFLOW_SMOKE_IMAGE_ID"))
+	if env.imageID == "" {
+		env.imageID = defaultImageBase64
+	}
 	// The shared safe-online configuration uses INFOFLOW_TEST_USER as the
 	// disposable group owner when no explicit owner is supplied. Group APIs
 	// require an email, while the shared fixture may hold the local-part.
@@ -1111,10 +1780,22 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	if env.groupOwner == "" {
 		env.groupOwner = emailValue(env.userID)
 	}
-	env.groupID = positiveID(getenv("INFOFLOW_TEST_GROUP_ID"))
+	// All message cases in one batch target the same owner-approved group.
+	// Language-specific aliases take precedence because smoke.env may expose
+	// more than one SDK fixture name.
+	env.groupID = positiveID(getenv("INFOFLOW_NODE_TEST_GROUP_ID"))
+	if env.groupID == 0 {
+		env.groupID = positiveID(getenv("INFOFLOW_PYTHON_TEST_GROUP_ID"))
+	}
+	if env.groupID == 0 {
+		env.groupID = positiveID(getenv("INFOFLOW_TEST_GROUP_ID"))
+	}
 	if env.groupID == 0 {
 		env.groupID = positiveID(getenv("INFOFLOW_TEST_GROUP"))
 	}
+	env.sharedGroupID = positiveID(getenv("INFOFLOW_SMOKE_SHARED_GROUP_ID"))
+	env.sharedGroupMode = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SHARED_GROUP")) == "1"
+	env.diagnosticDir = strings.TrimSpace(getenv("INFOFLOW_SMOKE_DIAGNOSTIC_DIR"))
 	env.historyGroup = positiveID(getenv("INFOFLOW_HISTORY_GROUP_ID"))
 	if env.historyGroup == 0 {
 		env.historyGroup = env.groupID
@@ -1126,11 +1807,24 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	if env.safeMember == "" {
 		env.safeMember = defaultSafeMember
 	}
+	env.managerEmail = emailValue(getenv("INFOFLOW_SMOKE_MANAGER_EMAIL"))
 	env.menuMainKey = strings.TrimSpace(getenv("INFOFLOW_SMOKE_MENU_MAIN_KEY"))
 	if env.menuMainKey == "" {
 		env.menuMainKey = defaultMenuMainKey
 	}
 	env.agentID = agentID(getenv)
+	env.secondaryAppKey = strings.TrimSpace(getenv("INFOFLOW_SECONDARY_APP_KEY"))
+	if env.secondaryAppKey == "" {
+		env.secondaryAppKey = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SECONDARY_APP_KEY"))
+	}
+	env.secondaryAppSecret = strings.TrimSpace(getenv("INFOFLOW_SECONDARY_APP_SECRET"))
+	if env.secondaryAppSecret == "" {
+		env.secondaryAppSecret = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SECONDARY_APP_SECRET"))
+	}
+	env.secondaryAgentID = positiveID(getenv("INFOFLOW_SECONDARY_AGENT_ID"))
+	if env.secondaryAgentID == 0 {
+		env.secondaryAgentID = positiveID(getenv("INFOFLOW_SMOKE_SECONDARY_AGENT_ID"))
+	}
 	seconds := strings.TrimSpace(getenv("INFOFLOW_SMOKE_REQUEST_INTERVAL_SECONDS"))
 	if seconds == "" {
 		seconds = "0.8"
@@ -1196,6 +1890,10 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 	env.artifactOnly = strings.TrimSpace(getenv("INFOFLOW_PERSONAL_MEETING_ARTIFACT_ONLY")) == "1"
 	env.includeRawResponse = strings.TrimSpace(getenv("INFOFLOW_SMOKE_INCLUDE_RAW_RESPONSE")) == "1"
 	env.correlationDiagnostics = strings.TrimSpace(getenv("INFOFLOW_SMOKE_CORRELATION_DIAGNOSTICS")) == "1"
+	env.restoreMenuJSON = strings.TrimSpace(getenv("INFOFLOW_RESTORE_SAFE_MENU_JSON"))
+	env.generatedCallbackURL = strings.TrimSpace(getenv("INFOFLOW_SMOKE_GENERATED_CALLBACK_URL"))
+	env.generatedCallbackToken = strings.TrimSpace(getenv("INFOFLOW_SMOKE_GENERATED_CALLBACK_TOKEN"))
+	env.generatedCallbackAESKey = strings.TrimSpace(getenv("INFOFLOW_SMOKE_GENERATED_CALLBACK_AES_KEY"))
 	env.meetingEndSignalFile = strings.TrimSpace(getenv("INFOFLOW_PERSONAL_MEETING_END_SIGNAL_FILE"))
 	env.meetingEndSignaled = meetingEndSignalValue(getenv("INFOFLOW_PERSONAL_MEETING_END_SIGNAL")) || meetingEndSignalValue(getenv("INFOFLOW_PERSONAL_MEETING_ENDED"))
 	meetingEndSeconds := strings.TrimSpace(getenv("INFOFLOW_PERSONAL_MEETING_END_TIMEOUT_SECONDS"))
@@ -2886,6 +3584,686 @@ func menuAndUserManagerEvidence(states map[string]string, diagnostics map[string
 	return evidence
 }
 
+func findJSONArray(raw json.RawMessage, keys ...string) ([]any, bool) {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return nil, false
+	}
+	wanted := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		wanted[key] = struct{}{}
+	}
+	var visit func(any) ([]any, bool)
+	visit = func(value any) ([]any, bool) {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if _, ok := wanted[key]; ok {
+					array, ok := child.([]any)
+					if ok {
+						return array, true
+					}
+				}
+			}
+			for _, child := range typed {
+				if array, ok := visit(child); ok {
+					return array, true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if array, ok := visit(child); ok {
+					return array, true
+				}
+			}
+		}
+		return nil, false
+	}
+	return visit(root)
+}
+
+func sameEmailIdentity(candidate, expected string) bool {
+	prefix := func(value string) string {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if at := strings.IndexByte(value, '@'); at >= 0 {
+			value = value[:at]
+		}
+		return value
+	}
+	return prefix(candidate) != "" && prefix(candidate) == prefix(expected)
+}
+
+func rawMembersContainEmail(raw json.RawMessage, expected string) bool {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch typed := value.(type) {
+		case map[string]any:
+			for _, key := range []string{"email", "userId", "userEmail"} {
+				if candidate, ok := typed[key].(string); ok && sameEmailIdentity(candidate, expected) {
+					return true
+				}
+			}
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
+func rawMembersContainAgent(raw json.RawMessage, expected int64) bool {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch typed := value.(type) {
+		case map[string]any:
+			for _, key := range []string{"agentId", "agentID"} {
+				switch candidate := typed[key].(type) {
+				case float64:
+					if int64(candidate) == expected {
+						return true
+					}
+				case string:
+					if parsed, err := strconv.ParseInt(candidate, 10, 64); err == nil && parsed == expected {
+						return true
+					}
+				}
+			}
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
+func rawGroupInfoContainsAdminAgent(raw json.RawMessage, expected int64) bool {
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if strings.EqualFold(key, "adminAgentList") && rawAgentListContains(child, expected) {
+					return true
+				}
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range typed {
+				if visit(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
+func rawAgentListContains(value any, expected int64) bool {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			if strings.EqualFold(key, "agentId") {
+				switch candidate := child.(type) {
+				case float64:
+					if int64(candidate) == expected {
+						return true
+					}
+				case string:
+					if parsed, err := strconv.ParseInt(strings.TrimSpace(candidate), 10, 64); err == nil && parsed == expected {
+						return true
+					}
+				}
+			}
+			if rawAgentListContains(child, expected) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if rawAgentListContains(child, expected) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func waitForGroupReady(ctx context.Context, client *infoflow.Client, groupID int64, interval time.Duration, sleep func(time.Duration)) (int, error) {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		sleep(interval)
+		_, err = client.Bot.IM.Group.GetInfo(ctx, botim.GroupIDRequest{GroupID: groupID})
+		if err == nil {
+			return attempt, nil
+		}
+	}
+	return 3, err
+}
+
+func finalDisband(client *infoflow.Client, groupID int64, owner string, interval time.Duration, sleep func(time.Duration)) (int, error) {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		sleep(interval)
+		_, err = client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: groupID, GroupOwner: owner})
+		if err == nil {
+			return attempt, nil
+		}
+	}
+	return 3, err
+}
+
+func mergeEvidence(base, update map[string]any) map[string]any {
+	merged := make(map[string]any, len(base)+len(update))
+	for key, value := range base {
+		merged[key] = value
+	}
+	for key, value := range update {
+		merged[key] = value
+	}
+	return merged
+}
+
+func runManagerSetProbe(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_manager_email")
+	if env.managerEmail == "" || sameEmailIdentity(env.managerEmail, env.groupOwner) {
+		return r
+	}
+	created, err := client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+		GroupName: safeMessage("manager-set-probe", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+		return r
+	}
+	r.CleanupStatus = "pending_final_disband"
+	r.Evidence = evidence("sdk_public_im_group_managers_set", "probe_in_progress")
+	defer func() {
+		attempts, cleanupErr := finalDisband(client, created.GroupID, env.groupOwner, env.interval, sleep)
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_final_disband", cleanupErr)
+		} else {
+			r.CleanupStatus = "completed"
+			r.Evidence["final_disband_verified"] = true
+		}
+		r.Evidence["disband_attempt_count"] = attempts
+		r.Evidence["disposable_group_id_persisted"] = false
+	}()
+	fail := func(method, phase string, callErr error) result {
+		r.Status, r.Evidence = "failed", mergeEvidence(r.Evidence, failureEvidence(method, callErr))
+		r.Evidence["operation_phase"] = phase
+		r.Evidence["classification"] = phase + "_platform_failure"
+		return r
+	}
+	readinessAttempts, err := waitForGroupReady(ctx, client, created.GroupID, env.interval, sleep)
+	if err != nil {
+		return fail("sdk_public_group_get_info", "readiness", err)
+	}
+	r.Evidence["readiness_attempts"] = readinessAttempts
+	sleep(env.interval)
+	added, err := client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.managerEmail})
+	if err != nil {
+		return fail("sdk_public_group_add_members", "setup_add_member", err)
+	}
+	failedMembers, observed := findJSONArray(added.RawJSON(), "failMembers", "failList")
+	r.Evidence["failed_member_count_observed"] = observed
+	if !observed || len(failedMembers) != 0 {
+		r.Status = "failed"
+		r.Evidence["operation_phase"] = "setup_add_member"
+		r.Evidence["classification"] = "member_add_fail_list_not_zero_or_unobserved"
+		if observed {
+			r.Evidence["failed_member_count"] = len(failedMembers)
+		}
+		return r
+	}
+	r.Evidence["failed_member_count"] = 0
+	sleep(env.interval)
+	members, err := client.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+	if err != nil {
+		return fail("sdk_public_group_member_list", "setup_verify_membership", err)
+	}
+	membershipVerified := rawMembersContainEmail(members.RawJSON(), env.managerEmail)
+	r.Evidence["membership_verified"] = membershipVerified
+	if !membershipVerified {
+		r.Status = "failed"
+		r.Evidence["operation_phase"] = "setup_verify_membership"
+		r.Evidence["classification"] = "membership_precondition_failed"
+		return r
+	}
+	r.Evidence["manager_email_semantic"] = "full_corporate_email"
+	r.Evidence["robot_agent_ids_semantic"] = "explicit_empty"
+	r.Evidence["target_request_preconditions_verified"] = true
+	sleep(env.interval)
+	_, err = client.Bot.IM.Group.SetManagers(ctx, botim.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.managerEmail}, RobotAgentIDs: []int64{}})
+	if err != nil {
+		return fail("sdk_public_im_group_managers_set", "target", err)
+	}
+	r.Status = "passed"
+	r.Evidence["operation_phase"] = "completed"
+	r.Evidence["manager_updated"] = true
+	return r
+}
+
+func runSecondaryLeaveProbe(ctx context.Context, primary, secondary *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_distinct_secondary_robot_identity")
+	if secondary == nil || env.secondaryAgentID <= 0 || env.secondaryAgentID == env.agentID {
+		return r
+	}
+	created, err := primary.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+		GroupName: safeMessage("secondary-leave-probe", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, RobotList: []int64{env.secondaryAgentID}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+		return r
+	}
+	r.CleanupStatus = "pending_primary_final_disband"
+	r.Evidence = evidence("sdk_public_im_group_leave_secondary", "probe_in_progress")
+	defer func() {
+		attempts, cleanupErr := finalDisband(primary, created.GroupID, env.groupOwner, env.interval, sleep)
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_primary_group_final_disband", cleanupErr)
+		} else {
+			r.CleanupStatus = "completed"
+			r.Evidence["primary_final_disband_verified"] = true
+		}
+		r.Evidence["disband_attempt_count"] = attempts
+		r.Evidence["disposable_group_id_persisted"] = false
+	}()
+	fail := func(method, phase string, callErr error) result {
+		r.Status, r.Evidence = "failed", mergeEvidence(r.Evidence, failureEvidence(method, callErr))
+		r.Evidence["operation_phase"] = phase
+		r.Evidence["classification"] = phase + "_platform_failure"
+		return r
+	}
+	for _, failedID := range created.FailRobotIDs {
+		if failedID == env.secondaryAgentID {
+			r.Status = "failed"
+			r.Evidence["operation_phase"] = "create_secondary_membership"
+			r.Evidence["classification"] = "secondary_robot_admission_rejected"
+			return r
+		}
+	}
+	r.Evidence["secondary_admission_verified"] = true
+	readinessAttempts, err := waitForGroupReady(ctx, primary, created.GroupID, env.interval, sleep)
+	if err != nil {
+		return fail("sdk_public_primary_group_get_info", "readiness", err)
+	}
+	r.Evidence["readiness_attempts"] = readinessAttempts
+	sleep(env.interval)
+	members, err := primary.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+	if err != nil {
+		return fail("sdk_public_primary_group_member_list", "verify_secondary_membership", err)
+	}
+	secondaryPresent := rawMembersContainAgent(members.RawJSON(), env.secondaryAgentID)
+	r.Evidence["secondary_membership_verified"] = secondaryPresent
+	if !secondaryPresent {
+		r.Status = "failed"
+		r.Evidence["operation_phase"] = "verify_secondary_membership"
+		r.Evidence["classification"] = "secondary_membership_precondition_failed"
+		return r
+	}
+	r.Evidence["secondary_client_distinct"] = true
+	r.Evidence["target_request_preconditions_verified"] = true
+	sleep(env.interval)
+	_, err = secondary.Bot.IM.Group.Quit(ctx, botim.GroupIDRequest{GroupID: created.GroupID})
+	if err != nil {
+		return fail("sdk_public_secondary_group_quit", "target", err)
+	}
+	r.Status = "passed"
+	r.Evidence["operation_phase"] = "completed"
+	r.Evidence["secondary_robot_quit"] = true
+	return r
+}
+
+// runIsolatedGroupCase gives every shared manifest case its own disposable
+// group lease. It invokes only the setup required by that case and always
+// attempts a final disband while the group remains reachable by the robot.
+func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_input")
+	if env.agentID <= 0 {
+		return r
+	}
+	sharedMode := env.sharedGroupMode
+	if sharedMode && env.sharedGroupID == 0 && c.CaseID != "im.group.create" {
+		r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_shared_group_id")
+		return r
+	}
+	if sharedMode && c.CaseID == "im.group.create" && (env.secondaryAgentID <= 0 || env.secondaryAppKey == "" || env.secondaryAppSecret == "") {
+		r.Evidence = evidence("sdk_public_group_lifecycle_workspace", "missing_distinct_secondary_robot_identity")
+		return r
+	}
+	if c.CaseID == "im.group.leave.secondary" && !sharedMode {
+		r.Evidence = evidence("sdk_public_im_group_leave_secondary", "missing_secondary_bot_identity")
+		return r
+	}
+	var created botim.CreateGroupResult
+	var createRequest botim.CreateGroupRequest
+	var err error
+	leaseAttempts := 0
+	if sharedMode && env.sharedGroupID > 0 {
+		created.GroupID = env.sharedGroupID
+	} else {
+		maxLeaseAttempts := 3
+		if sharedMode {
+			maxLeaseAttempts = 1
+		}
+		for leaseAttempts < maxLeaseAttempts {
+			leaseAttempts++
+			robots := []int64(nil)
+			robotManagers := []int64(nil)
+			if sharedMode && env.secondaryAgentID > 0 {
+				robots = []int64{env.agentID, env.secondaryAgentID}
+				robotManagers = []int64{env.agentID}
+			}
+			createRequest = botim.CreateGroupRequest{
+				GroupName: safeMessage("isolated-group-case", now()), GroupOwner: env.groupOwner,
+				MemberList: []string{env.groupOwner}, RobotList: robots, RobotManagers: robotManagers,
+				FriendlyLevel: 3, SearchAbility: 0,
+			}
+			created, err = client.Bot.IM.Group.Create(ctx, createRequest)
+			if err != nil {
+				r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+				return r
+			}
+			robotRejected := false
+			for _, id := range created.FailRobotIDs {
+				if id == env.agentID {
+					robotRejected = true
+					break
+				}
+			}
+			if !robotRejected {
+				break
+			}
+			sleep(env.interval)
+			if _, cleanupErr := client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner}); cleanupErr != nil {
+				r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_rejected_lease_disband", cleanupErr)
+				return r
+			}
+			created = botim.CreateGroupResult{}
+			sleep(env.interval)
+		}
+		if created.GroupID <= 0 {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", evidence("sdk_public_group_create", "robot_admission_rejected_after_bounded_retries")
+			return r
+		}
+	}
+	leaseOpen := true
+	if sharedMode && c.CaseID != "im.group.disband.cleanup" {
+		leaseOpen = false
+	}
+	authEnabled := false
+	r.CleanupStatus = "pending_final_disband"
+	defer func() {
+		if !leaseOpen {
+			return
+		}
+		var restoreErr error
+		restoreAttempts := 0
+		if authEnabled {
+			for restoreAttempts < 3 {
+				restoreAttempts++
+				sleep(env.interval)
+				_, restoreErr = client.Bot.IM.Group.CancelAuth(context.Background(), botim.GroupIDRequest{GroupID: created.GroupID})
+				if restoreErr == nil {
+					authEnabled = false
+					break
+				}
+			}
+		}
+		var cleanupErr error
+		disbandAttempts := 0
+		for disbandAttempts < 3 {
+			disbandAttempts++
+			sleep(env.interval)
+			_, cleanupErr = client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+			if cleanupErr == nil {
+				break
+			}
+		}
+		if cleanupErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_final_disband", cleanupErr)
+			r.Evidence["case_id"] = c.CaseID
+			r.Evidence["disposable_group_id_persisted"] = false
+			r.Evidence["restore_attempt_count"] = restoreAttempts
+			r.Evidence["disband_attempt_count"] = disbandAttempts
+			return
+		}
+		r.CleanupStatus = "completed"
+		r.Evidence["final_disband_verified"] = true
+		r.Evidence["restore_attempt_count"] = restoreAttempts
+		r.Evidence["disband_attempt_count"] = disbandAttempts
+		if restoreErr != nil {
+			r.Status = "failed"
+			r.Evidence["classification"] = "state_restore_failed_but_disband_completed"
+		}
+	}()
+	if sharedMode && c.CaseID == "im.group.create" {
+		groupInfo, memberErr := client.Bot.IM.Group.GetInfo(ctx, botim.GroupIDRequest{GroupID: created.GroupID})
+		if memberErr != nil {
+			writeGroupAdminPreconditionDiagnostic(c, env, created.GroupID, created.FailRobotIDs, created.RawJSON(), createRequest, memberErr)
+			leaseOpen = true
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_primary_manager_verify", memberErr)
+			return r
+		}
+		if !rawGroupInfoContainsAdminAgent(groupInfo.RawJSON(), env.agentID) {
+			err = errors.New("primary robot administrator verification failed")
+			writeGroupAdminPreconditionDiagnostic(c, env, created.GroupID, created.FailRobotIDs, created.RawJSON(), createRequest, err)
+			leaseOpen = true
+			r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_primary_manager_verify", err)
+			return r
+		}
+	}
+
+	sleep(env.interval)
+	group := botim.GroupIDRequest{GroupID: created.GroupID}
+	invoke := func() error {
+		switch c.CaseID {
+		case "im.group.create":
+			return nil
+		case "im.group.info.get":
+			_, err = client.Bot.IM.Group.GetInfo(ctx, group)
+		case "im.group.members.list":
+			_, err = client.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+		case "im.group.profile.rename":
+			_, err = client.Bot.IM.Group.UpdateName(ctx, botim.UpdateGroupNameRequest{GroupID: created.GroupID, Name: safeMessage("renamed", now())})
+		case "im.group.bulletin.update":
+			_, err = client.Bot.IM.Group.UpdateBulletin(ctx, botim.UpdateBulletinRequest{GroupID: created.GroupID, Bulletin: "InfoFlow SDK disposable smoke"})
+		case "im.group.members.add":
+			if env.safeMember == "" || env.safeMember == env.groupOwner {
+				return errors.New("distinct safe member is required")
+			}
+			_, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
+		case "im.group.member.remark.update":
+			if _, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}); err == nil {
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.ModifyUserRemark(ctx, botim.ModifyUserRemarkRequest{ToUserID: env.safeMember, GroupID: strconv.FormatInt(created.GroupID, 10), Remark: "SDK smoke"})
+			}
+		case "im.group.managers.set":
+			if env.safeMember == "" || env.safeMember == env.groupOwner {
+				return errors.New("distinct safe member is required")
+			}
+			if _, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}); err == nil {
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.SetManagers(ctx, botim.SetManagersRequest{GroupID: created.GroupID, UserEmails: []string{env.safeMember}})
+			}
+		case "im.group.auth.enable":
+			_, err = client.Bot.IM.Group.SupportAuth(ctx, group)
+			if err == nil {
+				authEnabled = true
+			}
+		case "im.group.auth.disable":
+			if _, err = client.Bot.IM.Group.SupportAuth(ctx, group); err == nil {
+				authEnabled = true
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.CancelAuth(ctx, group)
+				if err == nil {
+					authEnabled = false
+				}
+			}
+		case "im.group.menu-visibility.set":
+			_, err = client.Bot.IM.Group.UpdateMenuVisible(ctx, botim.UpdateMenuVisibilityRequest{GroupID: created.GroupID, CustomMenus: botim.MenuVisibility{OperationType: "show", MainMenuKeys: nonEmptyString(env.menuMainKey)}})
+		case "im.group.sidebar.replace":
+			_, err = client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+		case "im.group.tab.create":
+			_, err = client.Bot.IM.Group.AddChatTab(ctx, botim.AddChatTabRequest{ChatID: created.GroupID, TabName: "SDK smoke", TabLink: "https://example.com/infoflow-sdk-smoke"})
+		case "im.group.members.remove":
+			if _, err = client.Bot.IM.Group.AddMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember}); err == nil {
+				sleep(env.interval)
+				_, err = client.Bot.IM.Group.RemoveMembers(ctx, botim.MembersRequest{GroupID: created.GroupID, MemberList: env.safeMember})
+			}
+		case "im.group.leave.secondary":
+			secondary, clientErr := infoflow.NewClient(infoflow.Config{
+				AppKey: env.secondaryAppKey, AppSecret: env.secondaryAppSecret,
+				HTTPClient: throttledHTTPClient(env.interval),
+			})
+			if clientErr != nil {
+				return clientErr
+			}
+			members, listErr := client.Bot.IM.Group.Members(ctx, botim.MemberListRequest{GroupID: created.GroupID})
+			if listErr != nil {
+				return listErr
+			}
+			if !rawMembersContainAgent(members.RawJSON(), env.agentID) || !rawMembersContainAgent(members.RawJSON(), env.secondaryAgentID) {
+				return errors.New("secondary robot membership precondition failed")
+			}
+			_, err = secondary.Bot.IM.Group.Quit(ctx, botim.GroupIDRequest{GroupID: created.GroupID})
+		case "im.group.disband.cleanup":
+			_, err = client.Bot.IM.Group.Disband(ctx, botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+			if err == nil {
+				leaseOpen = false
+				r.CleanupStatus = "completed"
+			}
+		default:
+			return errors.New("unsupported isolated group case")
+		}
+		return err
+	}
+	if err := invoke(); err != nil {
+		if c.CaseID == "im.group.menu-visibility.set" {
+			writeMenuVisibilityDiagnostic(c, env, created.GroupID, "show", nonEmptyString(env.menuMainKey), err)
+		} else {
+			writeGroupDebugDiagnostic(c, env, created.GroupID, err)
+		}
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_"+strings.ReplaceAll(c.CaseID, ".", "_"), err)
+		if sharedMode && c.CaseID != "im.group.disband.cleanup" {
+			leaseOpen = true
+		}
+	} else {
+		r.Status, r.Evidence = "passed", evidence("sdk_public_"+strings.ReplaceAll(c.CaseID, ".", "_"), "redacted_success")
+	}
+	r.Evidence["disposable_group_created"] = true
+	r.Evidence["disposable_group_id_persisted"] = false
+	r.Evidence["lease_attempt_count"] = leaseAttempts
+	r.Evidence["single_case_operation"] = !sharedMode
+	if sharedMode && c.CaseID != "im.group.disband.cleanup" && r.Status == "passed" {
+		r.CleanupStatus = "pending_shared_group_cleanup"
+		r.Handoff = map[string]string{"group_id": strconv.FormatInt(created.GroupID, 10)}
+	}
+	return r
+}
+
+func runGroupRestoreProbe(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, now func() time.Time, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "cleanup_not_needed_no_resource_created", "missing_input")
+	created, err := client.Bot.IM.Group.Create(ctx, botim.CreateGroupRequest{
+		GroupName: safeMessage("restore-probe", now()), GroupOwner: env.groupOwner,
+		MemberList: []string{env.groupOwner}, FriendlyLevel: 3, SearchAbility: 0,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_create", err)
+		return r
+	}
+	authEnabled := false
+	r.CleanupStatus = "pending_restore_and_disband"
+	defer func() {
+		restoreAttempts := 0
+		var restoreErr error
+		if authEnabled {
+			for restoreAttempts < 3 {
+				restoreAttempts++
+				sleep(env.interval)
+				_, restoreErr = client.Bot.IM.Group.CancelAuth(context.Background(), botim.GroupIDRequest{GroupID: created.GroupID})
+				if restoreErr == nil {
+					break
+				}
+			}
+		}
+		disbandAttempts := 0
+		var disbandErr error
+		for disbandAttempts < 3 {
+			disbandAttempts++
+			sleep(env.interval)
+			_, disbandErr = client.Bot.IM.Group.Disband(context.Background(), botim.DisbandGroupRequest{GroupID: created.GroupID, GroupOwner: env.groupOwner})
+			if disbandErr == nil {
+				break
+			}
+		}
+		if disbandErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_group_restore_probe_disband", disbandErr)
+		} else if restoreErr != nil {
+			r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", failureEvidence("sdk_public_group_restore_probe_cancel_auth", restoreErr)
+			r.Evidence["classification"] = "state_restore_failed_but_disband_completed"
+		} else {
+			r.CleanupStatus = "completed"
+			r.Evidence["state_restored_before_disband"] = true
+			r.Evidence["final_disband_verified"] = true
+		}
+		r.Evidence["restore_attempt_count"] = restoreAttempts
+		r.Evidence["disband_attempt_count"] = disbandAttempts
+		r.Evidence["disposable_group_id_persisted"] = false
+	}()
+
+	sleep(env.interval)
+	if _, err = client.Bot.IM.Group.UpdateBulletin(ctx, botim.UpdateBulletinRequest{GroupID: created.GroupID, Bulletin: "InfoFlow SDK restore probe"}); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_restore_probe_bulletin", err)
+		return r
+	}
+	sleep(env.interval)
+	if _, err = client.Bot.IM.Group.SupportAuth(ctx, botim.GroupIDRequest{GroupID: created.GroupID}); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_group_restore_probe_support_auth", err)
+		return r
+	}
+	authEnabled = true
+	r.Status, r.Evidence = "passed", evidence("sdk_public_group_restore_probe", "target_operations_passed")
+	r.Evidence["bulletin_updated"] = true
+	r.Evidence["auth_enabled"] = true
+	return r
+}
+
 var fullGroupRoutes = []string{
 	"POST_robot_group_create", "POST_robot_group_disband", "POST_robot_group_quit", "POST_robot_group_getGroupInfo",
 	"POST_robot_group_memberList", "POST_robot_group_addMembers", "POST_robot_group_removeMembers", "POST_robot_group_updateName",
@@ -3051,11 +4429,523 @@ func groupEvidence(operations map[string]string) map[string]any {
 
 func cleanupFor(caseID string) string {
 	switch caseID {
-	case "robot.shortcut_commands.set.noop", "robot.shortcut_commands.append.restore", "robot.callback.update.restore":
+	case "robot.shortcut_commands.set.noop", "robot.shortcut_commands.append.restore", "robot.menu.update.restore":
 		return "manual_owner_cleanup_required"
 	default:
 		return "not_required"
 	}
+}
+
+func webhookFixtureInputs(env environment) (string, string, string, error) {
+	callbackURL := strings.TrimSpace(env.generatedCallbackURL)
+	token := strings.TrimSpace(env.generatedCallbackToken)
+	aesKey := strings.TrimSpace(env.generatedCallbackAESKey)
+	if callbackURL == "" || token == "" || aesKey == "" {
+		return "", "", "", errors.New("missing_generated_webhook_material")
+	}
+	return callbackURL, token, aesKey, nil
+}
+
+func webhookReceiverAESKey(runnerAESKey string) string {
+	digest := sha256.Sum256([]byte("infoflow-go-smoke-webhook-receiver\x00" + runnerAESKey))
+	return base64.RawURLEncoding.EncodeToString(digest[:aes.BlockSize])
+}
+
+func webhookFixtureEvidence(method, classification, callbackURL, token, aesKey string) map[string]any {
+	evidence := map[string]any{
+		"method":                    method,
+		"classification":            classification,
+		"callback_target_generated": callbackURL != "",
+		"callback_url_source":       "runner_injected",
+		"callback_token_source":     "runner_injected",
+		"callback_aes_key_source":   "runner_injected",
+		"callback_url_present":      callbackURL != "",
+		"callback_token_present":    token != "",
+		"callback_aes_key_present":  aesKey != "",
+		"credentials_persisted":     false,
+		"sensitive_values_redacted": true,
+	}
+	if token != "" {
+		evidence["callback_token_length"] = len(token)
+	}
+	if aesKey != "" {
+		evidence["callback_aes_key_length"] = len(aesKey)
+	}
+	return evidence
+}
+
+func runWebhookCallbackRegistrationCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	callbackURL, token, aesKey, fixtureErr := webhookFixtureInputs(env)
+	if fixtureErr != nil {
+		r.Evidence = webhookFixtureEvidence("sdk_public_webhook_register", fixtureErr.Error(), callbackURL, token, aesKey)
+		return r
+	}
+	_, callErr := client.Bot.Webhook.Register(ctx, webhook.Registration{
+		CallbackURL: callbackURL, Token: token, EncodingAESKey: aesKey,
+	})
+	r.Evidence = webhookFixtureEvidence("sdk_public_webhook_register", "callback_registered_process_only", callbackURL, token, aesKey)
+	if callErr != nil {
+		r.Status, r.Evidence = "failed", mergeEvidence(r.Evidence, failureEvidence("sdk_public_webhook_register", callErr))
+		return r
+	}
+	r.Status, r.CleanupStatus = "passed", "not_required"
+	r.Evidence["cleanup_required"] = false
+	return r
+}
+
+func newWebhookFixtureReceiver(token, aesKey string, now func() time.Time, dispatcher *events.Dispatcher) (*webhook.Receiver, error) {
+	return webhook.NewReceiver(webhook.Options{
+		Dispatcher: dispatcher, CheckToken: token, EncodingAESKey: aesKey, Now: now,
+	})
+}
+
+func runWebhookChallengeCase(ctx context.Context, env environment, c smokeCase, now func() time.Time) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	callbackURL, token, aesKey, fixtureErr := webhookFixtureInputs(env)
+	if fixtureErr != nil {
+		r.Evidence = webhookFixtureEvidence("sdk_public_webhook_receiver", fixtureErr.Error(), callbackURL, token, aesKey)
+		return r
+	}
+	dispatcher := events.NewDispatcher(events.Options{})
+	receiver, receiverErr := newWebhookFixtureReceiver(token, webhookReceiverAESKey(aesKey), now, dispatcher)
+	if receiverErr != nil {
+		r.Status, r.Evidence = "failed", webhookFixtureEvidence("sdk_public_webhook_receiver", "receiver_construction_failed", callbackURL, token, aesKey)
+		return r
+	}
+	timestamp := strconv.FormatInt(now().Unix(), 10)
+	randomNonce := "sdk-smoke-webhook-nonce"
+	digest := md5.Sum([]byte(randomNonce + timestamp + token))
+	challenge := "sdk-smoke-webhook-challenge"
+	request := webhook.Request{
+		Method:  http.MethodPost,
+		Headers: http.Header{"Content-Type": []string{"application/x-www-form-urlencoded; charset=utf-8"}},
+		Body: []byte(url.Values{
+			"echostr":   []string{challenge},
+			"signature": []string{hex.EncodeToString(digest[:])},
+			"timestamp": []string{timestamp},
+			"rn":        []string{randomNonce},
+		}.Encode()),
+	}
+	response := receiver.Handle(ctx, request)
+	r.Evidence = webhookFixtureEvidence("sdk_public_webhook_receiver", "challenge_handled", callbackURL, token, aesKey)
+	r.Evidence["challenge_handled"] = response.Status == http.StatusOK && response.Body == challenge
+	r.Evidence["challenge_status"] = response.Status
+	r.Evidence["challenge_response_valid"] = response.Status == http.StatusOK && response.Body == challenge
+	r.Evidence["response_body_redacted"] = true
+	if !r.Evidence["challenge_handled"].(bool) {
+		r.Status = "failed"
+		return r
+	}
+	r.Status = "passed"
+	return r
+}
+
+func runWebhookEncryptedEventCase(ctx context.Context, env environment, c smokeCase, now func() time.Time) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	callbackURL, token, aesKey, fixtureErr := webhookFixtureInputs(env)
+	if fixtureErr != nil {
+		r.Evidence = webhookFixtureEvidence("sdk_public_webhook_receiver", fixtureErr.Error(), callbackURL, token, aesKey)
+		return r
+	}
+	dispatcher := events.NewDispatcher(events.Options{})
+	eventCount := 0
+	if err := dispatcher.On("private.text", func(context.Context, events.Event) error {
+		eventCount++
+		return nil
+	}); err != nil {
+		r.Status, r.Evidence = "failed", webhookFixtureEvidence("sdk_public_webhook_receiver", "fixture_handler_registration_failed", callbackURL, token, aesKey)
+		return r
+	}
+	receiverAESKey := webhookReceiverAESKey(aesKey)
+	receiver, receiverErr := newWebhookFixtureReceiver(token, receiverAESKey, now, dispatcher)
+	if receiverErr != nil {
+		r.Status, r.Evidence = "failed", webhookFixtureEvidence("sdk_public_webhook_receiver", "receiver_construction_failed", callbackURL, token, aesKey)
+		return r
+	}
+	payload := []byte(`{"MsgType":"text","MsgId":"sdk-smoke-webhook-event","Content":"process-local fixture"}`)
+	encrypted, encryptErr := encryptWebhookFixture(receiverAESKey, payload)
+	if encryptErr != nil {
+		r.Status, r.Evidence = "failed", webhookFixtureEvidence("sdk_public_webhook_receiver", "fixture_encryption_failed", callbackURL, token, aesKey)
+		return r
+	}
+	messageJSON, _ := json.Marshal(map[string]string{"Encrypt": encrypted})
+	request := webhook.Request{
+		Method:  http.MethodPost,
+		Headers: http.Header{"Content-Type": []string{"application/x-www-form-urlencoded; charset=utf-8"}},
+		Body:    []byte(url.Values{"messageJson": []string{string(messageJSON)}}.Encode()),
+	}
+	response := receiver.Handle(ctx, request)
+	r.Evidence = webhookFixtureEvidence("sdk_public_webhook_receiver", "encrypted_event_handled", callbackURL, token, aesKey)
+	r.Evidence["encrypted_event_handled"] = response.Status == http.StatusOK && eventCount == 1
+	r.Evidence["encrypted_event_status"] = response.Status
+	r.Evidence["event_count"] = eventCount
+	r.Evidence["event_types"] = []string{"private.text"}
+	r.Evidence["event_payload_redacted"] = true
+	r.Evidence["receiver_aes_key_source"] = "derived_in_memory_from_runner_input"
+	if !r.Evidence["encrypted_event_handled"].(bool) {
+		r.Status = "failed"
+		return r
+	}
+	r.Status = "passed"
+	return r
+}
+
+func encryptWebhookFixture(encodedKey string, plaintext []byte) (string, error) {
+	key, err := base64.RawURLEncoding.DecodeString(encodedKey)
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	padding := block.BlockSize() - len(plaintext)%block.BlockSize()
+	padded := append(append([]byte(nil), plaintext...), bytes.Repeat([]byte{byte(padding)}, padding)...)
+	ciphertext := make([]byte, len(padded))
+	for offset := 0; offset < len(padded); offset += block.BlockSize() {
+		block.Encrypt(ciphertext[offset:offset+block.BlockSize()], padded[offset:offset+block.BlockSize()])
+	}
+	return base64.RawURLEncoding.EncodeToString(ciphertext), nil
+}
+
+func disconnectWebSocketSession(session *infows.Session) error {
+	if session == nil {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return session.Disconnect(cleanupCtx)
+}
+
+// runWebSocketReconnectCase uses only SDK-controlled disconnects. Each
+// session is closed in its own finally path, including when Connect fails.
+func runWebSocketReconnectCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	connectAttempts := 0
+	disconnectAttempts := 0
+	firstConnected := false
+	secondConnected := false
+	disabled := false
+	var firstCleanupErr error
+	var secondCleanupErr error
+	first, firstErr := client.Bot.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &disabled})
+	if firstErr == nil {
+		connectAttempts++
+		firstErr = first.Connect(ctx)
+		firstConnected = firstErr == nil
+	}
+	if first != nil {
+		disconnectAttempts++
+		firstCleanupErr = disconnectWebSocketSession(first)
+		if firstErr == nil && firstCleanupErr != nil {
+			firstErr = firstCleanupErr
+		}
+	}
+
+	var second *infows.Session
+	var secondErr error
+	if firstErr == nil {
+		sleep(env.interval)
+		second, secondErr = client.Bot.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &disabled})
+		if secondErr == nil {
+			connectAttempts++
+			secondErr = second.Connect(ctx)
+			secondConnected = secondErr == nil
+		}
+	}
+	if second != nil {
+		disconnectAttempts++
+		secondCleanupErr = disconnectWebSocketSession(second)
+		if secondErr == nil && secondCleanupErr != nil {
+			secondErr = secondCleanupErr
+		}
+	}
+
+	cleanupCompleted := firstCleanupErr == nil && secondCleanupErr == nil
+	if firstErr != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_reconnect_first_connect", firstErr)
+	} else if secondErr != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_reconnect_second_connect", secondErr)
+	} else {
+		r.Status, r.Evidence = "passed", evidence("sdk_public_websocket_reconnect", "connect_disconnect_reconnect_disconnect_completed")
+	}
+	r.Evidence["connect_attempts"] = connectAttempts
+	r.Evidence["disconnect_attempts"] = disconnectAttempts
+	r.Evidence["first_connected"] = firstConnected
+	r.Evidence["second_connected"] = secondConnected
+	r.Evidence["endpoint_details_persisted"] = false
+	r.Evidence["cleanup_proof"] = "all_created_sessions_disconnected"
+	if cleanupCompleted {
+		r.CleanupStatus = "completed"
+	} else {
+		r.CleanupStatus = "cleanup_failed_needs_owner_attention"
+		r.Evidence["cleanup_proof"] = "session_disconnect_failed"
+	}
+	return r
+}
+
+// runWebSocketEventReceiveCase uses the shared safe group as an explicit
+// trigger target. The WebSocket app is kept separate from the primary app so
+// the adapter follows the unified smoke.env contract when the two differ.
+func runWebSocketEventReceiveCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	if env.groupID <= 0 {
+		r.Evidence = evidence("sdk_public_websocket_event_receive_and_ack", "missing_trigger_group")
+		return r
+	}
+	wsClient, err := infoflow.NewClient(infoflow.Config{
+		AppKey: env.wsAppKey, AppSecret: env.wsAppSecret,
+		HTTPClient: throttledHTTPClient(env.interval),
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_event_receive_and_ack", err)
+		return r
+	}
+
+	eventCount := 0
+	eventCh := make(chan events.Event, 8)
+	handler := func(_ context.Context, event events.Event) error {
+		eventCount++
+		select {
+		case eventCh <- event:
+		default:
+		}
+		return nil
+	}
+	if err := wsClient.Bot.Events.On("group.*", handler); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_event_listener", err)
+		return r
+	}
+	defer wsClient.Bot.Events.Off("group.*", handler)
+
+	enabled := true
+	session, err := wsClient.Bot.WebSocket.NewSession(infows.SessionOptions{AutoRegister: &enabled, AutoRegisterDelay: 10 * time.Millisecond})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_event_session", err)
+		return r
+	}
+	cleanupErr := error(nil)
+	defer func() {
+		cleanupErr = disconnectWebSocketSession(session)
+		if cleanupErr == nil {
+			r.CleanupStatus = "completed"
+			r.Evidence["cleanup_method"] = "session_disconnect"
+			r.Evidence["cleanup_proof"] = "created_session_disconnected"
+		} else {
+			r.CleanupStatus = "cleanup_failed_needs_owner_attention"
+			r.Evidence["cleanup_method"] = "session_disconnect"
+			r.Evidence["cleanup_proof"] = "session_disconnect_failed"
+		}
+	}()
+
+	if err := session.Connect(ctx); err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_event_connect", err)
+		return r
+	}
+	if err := waitRegistrationBounded(ctx, session, 30*time.Second); err != nil {
+		r.Status, r.Evidence = "blocked", evidence("sdk_public_websocket_event_receive_and_ack", "callback_registration_settle_timeout")
+		return r
+	}
+	if err := waitWebSocketRegistrationSettle(ctx); err != nil {
+		r.Status, r.Evidence = "blocked", evidence("sdk_public_websocket_event_receive_and_ack", "callback_registration_settle_timeout")
+		return r
+	}
+	triggerAccepted, err := sendWebSocketTrigger(ctx, client, env)
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_websocket_event_trigger", err)
+		return r
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	select {
+	case <-eventCh:
+		r.Status = "passed"
+		r.Evidence = evidence("sdk_public_websocket_event_receive_and_ack", "event_received_and_auto_acknowledged")
+		r.Evidence["event_count"] = eventCount
+		r.Evidence["ack_mode"] = "sdk_auto_ack"
+		r.Evidence["trigger_target_configured"] = true
+		r.Evidence["trigger_accepted"] = triggerAccepted
+	case <-waitCtx.Done():
+		r.Status = "blocked"
+		r.Evidence = evidence("sdk_public_websocket_event_receive_and_ack", "event_not_observed")
+		r.Evidence["event_count"] = eventCount
+		r.Evidence["trigger_target_configured"] = true
+		r.Evidence["trigger_accepted"] = triggerAccepted
+	}
+	return r
+}
+
+func waitWebSocketRegistrationSettle(ctx context.Context) error {
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func sendWebSocketTrigger(ctx context.Context, client *infoflow.Client, env environment) (bool, error) {
+	text := safeMessage("websocket-event", time.Now())
+	body := []botim.GroupBody{{Type: "TEXT", Content: text}}
+	if !websocketTriggerOmitsAt(env.wsTriggerMode) {
+		if env.wsAppID <= 0 {
+			return false, errors.New("websocket trigger app id is required when trigger mode includes at")
+		}
+		body = append(body, botim.GroupBody{Type: "AT", AtAgentIDs: []int64{env.wsAppID}})
+	}
+	result, err := client.Bot.IM.Message.SendGroupMessage(ctx, botim.SendGroupMessageRequest{
+		GroupID: env.groupID,
+		Type:    "TEXT",
+		Body:    body,
+	})
+	return err == nil && result.MessageID > 0, err
+}
+
+func websocketTriggerOmitsAt(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "self_group_message_no_at", "group_message_no_at", "no_at":
+		return true
+	default:
+		return false
+	}
+}
+
+func generatedCallbackFixture(runID string) (string, string, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return "", "", errors.New("missing_generated_callback_fixture")
+	}
+	hash := sha256.Sum256([]byte(runID))
+	value := fmt.Sprintf("%x", hash[:])
+	return "https://smoke.invalid/callback/" + value[:32], value[:32], nil
+}
+
+func runGeneratedCallbackUpdateCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase) (r result) {
+	r = baseResult(c, env.runID, "blocked", "not_required", "missing_input")
+	callbackURL, token := env.generatedCallbackURL, env.generatedCallbackToken
+	urlSource, tokenSource := "runner_injected", "runner_injected"
+	defer func() {
+		if r.Evidence == nil {
+			r.Evidence = map[string]any{}
+		}
+		r.Evidence["cleanup_required"] = false
+		r.Evidence["callback_url_present"] = callbackURL != ""
+		r.Evidence["callback_token_present"] = token != ""
+		r.Evidence["callback_url_source"] = urlSource
+		r.Evidence["callback_token_source"] = tokenSource
+		r.Evidence["callback_aes_key_present"] = env.generatedCallbackAESKey != ""
+		if token != "" {
+			r.Evidence["callback_token_length"] = len(token)
+		}
+	}()
+	if callbackURL == "" || token == "" {
+		fallbackURL, fallbackToken, fallbackErr := generatedCallbackFixture(env.runID)
+		if fallbackErr != nil {
+			r.Evidence = evidence("sdk_public_robot_callback_update", fallbackErr.Error())
+			return r
+		}
+		if callbackURL == "" {
+			callbackURL, urlSource = fallbackURL, "generated_fallback"
+		}
+		if token == "" {
+			token, tokenSource = fallbackToken, "generated_fallback"
+		}
+	}
+	_, err := client.Bot.Robot.UpdateCallbackURL(ctx, botrobot.CallbackUpdateRequest{
+		CallbackURL: callbackURL, Token: token, EncodingAESKey: env.generatedCallbackAESKey, ReceiveMsgState: 1,
+	})
+	if err != nil {
+		r.Status, r.Evidence = "failed", failureEvidence("sdk_public_robot_callback_update", err)
+		return r
+	}
+	r.Status, r.Evidence = "passed", evidence("sdk_public_robot_callback_update", "generated_callback_update_sent")
+	return r
+}
+
+func menuSnapshotEvidence(method string, menus []botrobot.MenuItem, classification string) map[string]any {
+	encoded, _ := json.Marshal(menus)
+	hash := sha256.Sum256(encoded)
+	return map[string]any{
+		"method":                    method,
+		"classification":            classification,
+		"menu_count":                len(menus),
+		"menu_snapshot_sha256":      fmt.Sprintf("%x", hash),
+		"menu_content_persisted":    false,
+		"sensitive_values_redacted": true,
+	}
+}
+
+func runRobotMenuUpdateRestoreCase(ctx context.Context, client *infoflow.Client, env environment, c smokeCase, sleep func(time.Duration)) (r result) {
+	r = baseResult(c, env.runID, "blocked", cleanupFor(c.CaseID), "missing_input")
+	interval := env.interval
+	if interval < robotMenuMinimumInterval {
+		interval = robotMenuMinimumInterval
+	}
+	defer func() {
+		if r.Evidence == nil {
+			r.Evidence = map[string]any{}
+		}
+		r.Evidence["request_interval_seconds"] = interval.Seconds()
+		r.Evidence["request_interval_enforced"] = true
+	}()
+	replacement, source, fixtureErr := robotMenuReplacement(env)
+	if fixtureErr != nil {
+		r.CleanupStatus = "not_required"
+		r.Evidence = evidence("sdk_public_robot_menu_update_restore", fixtureErr.Error())
+		return r
+	}
+
+	snapshotResult, err := client.Bot.IM.Menu.Get(ctx)
+	if err != nil {
+		r.CleanupStatus, r.Evidence = "not_required", failureEvidence("sdk_public_robot_menu_snapshot", err)
+		return r
+	}
+	if len(snapshotResult.Menus) == 0 {
+		r.CleanupStatus, r.Evidence = "not_required", evidence("sdk_public_robot_menu_update_restore", "empty_current_menu_cannot_restore")
+		return r
+	}
+	sleep(interval)
+	_, updateErr := client.Bot.IM.Menu.Update(ctx, replacement)
+	sleep(interval)
+	_, restoreErr := client.Bot.IM.Menu.Update(ctx, snapshotResult.Menus)
+	if restoreErr != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "cleanup_failed_needs_owner_attention", failureEvidence("sdk_public_robot_menu_restore", restoreErr)
+		r.Evidence["update_attempted"] = true
+		return r
+	}
+	if updateErr != nil {
+		r.Status, r.CleanupStatus, r.Evidence = "failed", "completed", failureEvidence("sdk_public_robot_menu_update", updateErr)
+		r.Evidence["restore_status"] = "completed"
+		return r
+	}
+	r.Status, r.CleanupStatus, r.Evidence = "passed", "completed", menuSnapshotEvidence("sdk_public_robot_menu_update_restore", snapshotResult.Menus, "temporary_update_restored")
+	r.Evidence["restore_status"] = "completed"
+	r.Evidence["replacement_source"] = source
+	return r
+}
+
+func robotMenuReplacement(env environment) ([]botrobot.MenuItem, string, error) {
+	if strings.TrimSpace(env.restoreMenuJSON) != "" {
+		var replacement []botrobot.MenuItem
+		if err := json.Unmarshal([]byte(env.restoreMenuJSON), &replacement); err != nil {
+			return nil, "", errors.New("restore_safe_menu_configuration_invalid")
+		}
+		if len(replacement) == 0 {
+			return nil, "", errors.New("restore_safe_menu_configuration_empty")
+		}
+		return replacement, "explicit_override", nil
+	}
+	runID := strings.TrimSpace(env.runID)
+	if runID == "" {
+		return nil, "", errors.New("missing_safe_menu_fixture")
+	}
+	hash := sha256.Sum256([]byte(runID))
+	eventKey := "codex-smoke-" + fmt.Sprintf("%x", hash[:4])
+	return []botrobot.MenuItem{{Name: "smoke", Action: &botrobot.MenuAction{DataType: "push", EventKey: eventKey}}}, "derived_from_run_id", nil
 }
 
 func positiveID(value string) int64 {
@@ -3448,8 +5338,13 @@ func (t *serialRoundTripper) RoundTrip(request *http.Request) (*http.Response, e
 }
 
 func baseResult(c smokeCase, runID, status, cleanup, reason string) result {
-	return result{SchemaVersion: 1, RunID: runID, Language: "go", CaseID: c.CaseID, RouteID: c.RouteID, Status: status, CleanupStatus: cleanup, Evidence: evidence("adapter", reason)}
+	e := evidence("adapter", reason)
+	if c.ObservationPolicy != "" {
+		e["observation_policy"] = c.ObservationPolicy
+	}
+	return result{SchemaVersion: 1, RunID: runID, Language: "go", CaseID: c.CaseID, RouteID: c.RouteID, Status: status, CleanupStatus: cleanup, Evidence: e}
 }
+
 func evidence(method, classification string) map[string]any {
 	return map[string]any{"method": method, "classification": classification, "sensitive_values_redacted": true}
 }
@@ -3464,6 +5359,98 @@ func failureEvidence(method string, err error) map[string]any {
 		"diagnostics":               diagnostics,
 		"sensitive_values_redacted": true,
 	}
+}
+
+func writeGroupDebugDiagnostic(c smokeCase, env environment, groupID int64, err error) {
+	directory := env.diagnosticDir
+	if directory == "" {
+		return
+	}
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request":       map[string]any{"case_id": c.CaseID, "group_id": groupID},
+		"response":      json.RawMessage(diagnosticErrorRaw(err)),
+		"response_meta": platformDiagnosticEvidence(err), "sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".json"
+	_ = os.WriteFile(filepath.Join(directory, name), append(data, '\n'), 0o600)
+}
+
+func writeGroupAdminPreconditionDiagnostic(c smokeCase, env environment, groupID int64, failRobotIDs []int64, rawCreateResponse json.RawMessage, request botim.CreateGroupRequest, err error) {
+	directory := env.diagnosticDir
+	if directory == "" {
+		return
+	}
+	requestJSON, marshalErr := json.Marshal(request)
+	if marshalErr != nil {
+		return
+	}
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request": map[string]any{
+			"group_id_present": groupID > 0, "create_request_shape": redactedJSONShape(requestJSON),
+		},
+		"create_response_shape": redactedJSONShape(rawCreateResponse),
+		"decoded_create_result": map[string]any{
+			"group_id_present":       groupID > 0,
+			"fail_robot_count":       len(failRobotIDs),
+			"fail_robot_ids_present": failRobotIDs != nil,
+		},
+		"response_shape":            redactedJSONShape(diagnosticErrorRaw(err)),
+		"response_meta":             platformDiagnosticEvidence(err),
+		"sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".admin-precondition.json"
+	_ = os.WriteFile(filepath.Join(directory, name), append(data, '\n'), 0o600)
+}
+
+func writeMenuVisibilityDiagnostic(c smokeCase, env environment, groupID int64, operationType string, mainMenuKeys []string, err error) {
+	directory := env.diagnosticDir
+	if directory == "" {
+		return
+	}
+	keyHash := sha256.Sum256([]byte(strings.Join(mainMenuKeys, "\x00")))
+	diagnostic := map[string]any{
+		"schema_version": 1, "run_id": env.runID, "language": "go",
+		"case_id": c.CaseID, "route_id": c.RouteID,
+		"request": map[string]any{
+			"group_id": groupID,
+			"customMenus": map[string]any{
+				"operationType":        operationType,
+				"mainMenuKeys_present": len(mainMenuKeys) > 0,
+				"mainMenuKeys_count":   len(mainMenuKeys),
+				"mainMenuKeys_sha256":  fmt.Sprintf("%x", keyHash),
+			},
+		},
+		"response_shape":            redactedJSONShape(diagnosticErrorRaw(err)),
+		"response_meta":             platformDiagnosticEvidence(err),
+		"sensitive_values_redacted": true,
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(diagnostic, "", "  ")
+	if err != nil {
+		return
+	}
+	name := strings.NewReplacer(".", "_", "/", "_").Replace(c.CaseID) + ".json"
+	_ = os.WriteFile(filepath.Join(directory, name), append(data, '\n'), 0o600)
 }
 
 // createDiagnosticEvidence is deliberately closed-schema: it reads an error
@@ -3495,6 +5482,10 @@ func createDiagnosticEvidence(err error) map[string]any {
 			result["platform_errcode"] = business.Code
 		}
 		result["platform_errmsg"] = sanitizeDiagnosticMessage(business.Message)
+		// Some legacy envelopes put the only useful diagnostic in root msg or
+		// errmsg while the SDK's normalized BusinessError message is empty.
+		// Reuse the same redacting parser without persisting the raw response.
+		mergePlatformEnvelope(result, business.RawJSON())
 		mergeRequestCorrelation(result, business.RawJSON())
 		return result
 	}

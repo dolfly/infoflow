@@ -4,10 +4,13 @@ package robot
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
+	internalruntime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/runtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
 )
@@ -15,10 +18,18 @@ import (
 type Service struct {
 	transport *transport.Client
 	tokens    *auth.TokenManager
+	logIDs    *internalruntime.MessageIDGenerator
 }
 
-func NewService(client *transport.Client, tokens *auth.TokenManager) Service {
-	return Service{transport: client, tokens: tokens}
+func NewService(client *transport.Client, tokens *auth.TokenManager, logIDs ...*internalruntime.MessageIDGenerator) Service {
+	var generator *internalruntime.MessageIDGenerator
+	if len(logIDs) > 0 {
+		generator = logIDs[0]
+	}
+	if generator == nil {
+		generator = internalruntime.NewMessageIDGenerator(time.Now)
+	}
+	return Service{transport: client, tokens: tokens, logIDs: generator}
 }
 
 type Result struct{ raw json.RawMessage }
@@ -49,7 +60,10 @@ func (s Service) call(ctx context.Context, route string, body any, shortcut bool
 	if err != nil {
 		return Result{}, err
 	}
-	raw, err := s.transport.PostJSON(ctx, route, body, token)
+	raw, err := s.transport.PostJSONWithHeaders(ctx, route, body, token, http.Header{
+		"LOGID":               []string{strconv.FormatInt(s.logIDs.Next(), 10)},
+		"X-OP-ACCESS-CHANNEL": []string{"sdk"},
+	})
 	if err != nil {
 		return Result{}, err
 	}

@@ -58,13 +58,13 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	)
 	message := im.NewMessageService(transportClient, tokens, internalruntime.NewMessageIDGenerator(now))
 	group := im.NewGroupService(transportClient, tokens)
-	robotService := robot.NewService(transportClient, tokens)
+	logIDs := internalruntime.NewMessageIDGenerator(now)
+	robotService := robot.NewService(transportClient, tokens, logIDs)
 	dispatcher := events.NewDispatcher(events.Options{
 		Observer: normalized.realtime.resolvedObserver(),
 		OnError:  normalized.realtime.OnError,
 		Now:      now,
 	})
-	logIDs := internalruntime.NewMessageIDGenerator(now)
 	observer := normalized.realtime.resolvedObserver()
 	webhookService := webhook.NewService(dispatcher, transportClient, tokens, logIDs, observer, normalized.realtime.OnError)
 	websocketService := websocket.NewService(dispatcher, transportClient, tokens, logIDs, observer, normalized.realtime.OnError, normalized.appKey, normalized.appSecret, normalized.httpClient)
@@ -74,7 +74,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	})
 	return &Client{
 		Bot: bot.Scope{
-			IM: im.Service{Message: message, Group: group}, Robot: robotService,
+			IM: im.Service{Message: message, Group: group, Menu: robot.NewMenuService(transportClient, tokens)}, Robot: robotService,
 			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
 		User:              userScope,

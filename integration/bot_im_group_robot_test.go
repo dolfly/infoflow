@@ -304,6 +304,43 @@ func TestGroupWorkbenchLocalValidation(t *testing.T) {
 	}
 }
 
+func TestRobotMenuFacadeUsesGetAndUpdateRoutes(t *testing.T) {
+	server := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/robot/menu/get":
+			if r.Method != http.MethodGet {
+				t.Fatalf("method = %s", r.Method)
+			}
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"data":{"menus":[{"name":"Help","action":{"dataType":"push","eventkey":"help"}}]}}}`)
+		case "/api/v1/robot/menu/update":
+			if r.Method != http.MethodPost {
+				t.Fatalf("method = %s", r.Method)
+			}
+			var body struct {
+				Menus []robot.MenuItem `json:"menus"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Menus) != 1 || body.Menus[0].Name != "Help" {
+				t.Fatalf("body = %#v", body)
+			}
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"data":{}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer server.Close()
+	client := newFixtureClient(t, server, time.Now)
+	got, err := client.Bot.IM.Menu.Get(context.Background())
+	if err != nil || len(got.Menus) != 1 || got.Menus[0].Action == nil || got.Menus[0].Action.EventKey != "help" {
+		t.Fatalf("get result=%#v err=%v", got, err)
+	}
+	if _, err := client.Bot.IM.Menu.Update(context.Background(), got.Menus); err != nil {
+		t.Fatalf("update error = %v", err)
+	}
+}
+
 func TestShortcutCommandRoutesAcceptEmptyCommandsForSupportedType(t *testing.T) {
 	var routes []string
 	s := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
