@@ -59,6 +59,10 @@ func (c *Client) PostJSON(ctx context.Context, route string, payload any, token 
 
 // PutJSON performs one authenticated JSON PUT without retries.
 func (c *Client) PutJSON(ctx context.Context, route string, payload any, token string) ([]byte, error) {
+	return c.PutJSONWithHeaders(ctx, route, payload, token, nil)
+}
+
+func (c *Client) PutJSONWithHeaders(ctx context.Context, route string, payload any, token string, headers http.Header) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, sdkerrors.NewConfig("request", "could not encode JSON")
@@ -70,6 +74,35 @@ func (c *Client) PutJSON(ctx context.Context, route string, payload any, token s
 		return nil, sdkerrors.NewHTTP(0, nil, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for key, values := range headers {
+		req.Header.Del(key)
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer-"+token)
+	}
+	return c.do(req)
+}
+
+func (c *Client) DeleteWithHeaders(ctx context.Context, route string, query url.Values, token string, headers http.Header) ([]byte, error) {
+	requestContext, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	u := c.baseURL + "/" + strings.TrimLeft(route, "/")
+	if encoded := query.Encode(); encoded != "" {
+		u += "?" + encoded
+	}
+	req, err := http.NewRequestWithContext(requestContext, http.MethodDelete, u, nil)
+	if err != nil {
+		return nil, sdkerrors.NewHTTP(0, nil, err)
+	}
+	for key, values := range headers {
+		req.Header.Del(key)
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer-"+token)
 	}

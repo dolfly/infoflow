@@ -79,6 +79,88 @@ func DecodeBusiness(raw []byte) (Envelope, error) {
 	return env, nil
 }
 
+// DecodeLegacyBFlex decodes the qyOpenAPI calendar and meeting response
+// envelope. These routes use an outer success marker and may add one nested
+// status envelope.
+func DecodeLegacyBFlex(raw []byte, allowEmptyData bool) (json.RawMessage, error) {
+	root, err := object(raw)
+	if err != nil {
+		return nil, sdkerrors.NewMalformed("legacy response is not a JSON object", raw, err)
+	}
+	if err := legacySuccess(root, raw); err != nil {
+		return nil, err
+	}
+	data, exists := root["data"]
+	if !exists || len(bytes.TrimSpace(data)) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		if allowEmptyData {
+			return nil, nil
+		}
+		return nil, sdkerrors.NewMalformed("legacy response data is missing", raw, nil)
+	}
+	dataObject, err := object(data)
+	if err != nil {
+		return append(json.RawMessage(nil), data...), nil
+	}
+	if _, ok := dataObject["code"]; ok {
+		if err := legacySuccess(dataObject, raw); err != nil {
+			return nil, err
+		}
+		if nested := dataObject["data"]; len(nested) > 0 && !bytes.Equal(bytes.TrimSpace(nested), []byte("null")) {
+			return append(json.RawMessage(nil), nested...), nil
+		}
+	}
+	if _, ok := dataObject["errcode"]; ok {
+		if err := legacySuccess(dataObject, raw); err != nil {
+			return nil, err
+		}
+		if nested := dataObject["data"]; len(nested) > 0 && !bytes.Equal(bytes.TrimSpace(nested), []byte("null")) {
+			return append(json.RawMessage(nil), nested...), nil
+		}
+	}
+	return append(json.RawMessage(nil), data...), nil
+}
+
+func legacySuccess(value map[string]json.RawMessage, raw []byte) error {
+	if code, ok := value["code"]; ok {
+		trimmed := bytes.TrimSpace(code)
+		var text string
+		if json.Unmarshal(trimmed, &text) == nil {
+			if text == "ok" {
+				return nil
+			}
+			return sdkerrors.NewBusiness(text, legacyMessage(value), raw)
+		}
+		parsed, err := platformCode(trimmed)
+		if err != nil {
+			return sdkerrors.NewMalformed("legacy response code is invalid", raw, err)
+		}
+		if parsed == "0" || parsed == "200" {
+			return nil
+		}
+		return sdkerrors.NewBusiness(parsed, legacyMessage(value), raw)
+	}
+	if code, ok := value["errcode"]; ok {
+		parsed, err := platformCode(code)
+		if err != nil {
+			return sdkerrors.NewMalformed("legacy response errcode is invalid", raw, err)
+		}
+		if parsed == "0" {
+			return nil
+		}
+		return sdkerrors.NewBusiness(parsed, legacyMessage(value), raw)
+	}
+	return sdkerrors.NewMalformed("legacy response success marker is missing", raw, nil)
+}
+
+func legacyMessage(value map[string]json.RawMessage) string {
+	for _, name := range []string{"errmsg", "message", "msg"} {
+		if message, ok := stringAt(value, name); ok {
+			return message
+		}
+	}
+	return ""
+}
+
 func platformCode(raw json.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {

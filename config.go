@@ -12,6 +12,7 @@ import (
 )
 
 const DefaultBaseURL = "https://api.im.baidu.com/api/v1"
+const DefaultQyOpenAPIBaseURL = "https://open-ruliu.baidu-int.com/open-plat/api/v1"
 
 const (
 	defaultConnectTimeout   = 10 * time.Second
@@ -77,6 +78,7 @@ type runtimeConfig struct {
 	appKey           string
 	appSecret        string
 	baseURL          string
+	baseURLExplicit  bool
 	connectTimeout   time.Duration
 	requestTimeout   time.Duration
 	tokenRefreshSkew time.Duration
@@ -102,6 +104,7 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 		return runtimeConfig{}, sdkerrors.NewConfig("TokenRefreshSkew", "must not be negative")
 	}
 
+	baseURLExplicit := strings.TrimSpace(cfg.BaseURL) != ""
 	baseURL := cfg.BaseURL
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
@@ -131,6 +134,7 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 		appKey:           cfg.AppKey,
 		appSecret:        cfg.AppSecret,
 		baseURL:          strings.TrimRight(baseURL, "/"),
+		baseURLExplicit:  baseURLExplicit,
 		connectTimeout:   connectTimeout,
 		requestTimeout:   requestTimeout,
 		tokenRefreshSkew: refreshSkew,

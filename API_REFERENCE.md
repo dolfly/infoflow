@@ -252,6 +252,29 @@ result, err := client.Bot.IM.Menu.Update(ctx, []robot.MenuItem{{Name: "帮助", 
 r, err := client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{EnableWebSocket: 1})
 ```
 
+## Bot Calendar / Meeting：机器人会议日程
+
+机器人身份入口为 `client.Bot.Calendar` 和 `client.Bot.Meeting`，使用应用 token 和 qyOpenAPI base URL。显式设置 `Config.BaseURL` 时，SDK 使用该地址，便于离线测试和网关切换。
+
+### Bot Calendar
+
+- `CreateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`POST /workflow/api/calendar/qyOpenApi/v1/createEvent`，从响应得到 `EventID`。
+- `UpdateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`PUT .../updateEvent`，`CalendarID` 和 `EventID` 作为 query 标识。
+- `DeleteEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`DELETE .../deleteEvent`，用于清理本次 smoke 创建的日程。
+- `GetEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`GET .../getEvent`。
+- `GetFreeBusy(ctx, calendar.FreeBusyRequest) (calendar.FreeBusyResult, error)`：`POST .../freeBusy`。
+
+### Bot Meeting
+
+- `CallMeeting(ctx, meeting.CallRequest) (meeting.Result, error)`：`POST .../callmeeting`，从响应得到后续接口所需的 `CID`。
+- `BatchInvite(ctx, meeting.BatchInviteRequest) (meeting.BatchInviteResult, error)`：`POST .../batchInvite`。
+- `JoinGroup(ctx, meeting.JoinGroupRequest) (meeting.JoinGroupResult, error)`：`POST .../joingroup`。
+- `FetchASR(ctx, meeting.CIDRequest) (meeting.ASRResult, error)`：`POST .../fetchasr`。
+- `FetchAIGC(ctx, meeting.AIGCRequest) (meeting.AIGCResult, error)`：`POST .../fetchAigc`。
+- `FetchLinkInfo(ctx, meeting.CIDRequest) (meeting.LinkInfoResult, error)`：`POST .../fetchLinkInfo`。
+
+真实 smoke 的会议顺序是 `CallMeeting -> BatchInvite -> FetchASR/FetchAIGC/FetchLinkInfo -> JoinGroup`，CID 只从机器人创建会议的响应中传递，不接受外部任意 CID。会议不设置结束/解散操作，按平台自动结束策略记录 `automatic_end_expected`；日程 mutation 走 `Create -> Get -> Update -> FreeBusy -> Delete`，删除失败必须阻塞后续批次。
+
 ## Bot Events：事件分发
 
 入口为 `client.Bot.Events`，Webhook 和 WebSocket 共用同一个 dispatcher。
