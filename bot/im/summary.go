@@ -50,14 +50,25 @@ func NewMessageSummaryService(client *transport.Client, tokens *auth.TokenManage
 }
 
 // CreateMessageSummaryTaskRequest submits a generic message summary task.
-// CorpID, AgentID, AuthUser, and UgateToken are carried as request headers;
-// the remaining fields form the JSON body. StartTime and EndTime are Unix
-// seconds (not milliseconds).
+// UgateToken is the required user identity carrier and is sent as the
+// Ugate-Token header for both POST and GET (real-service verified 2026-09-07).
+// CorpID, AgentID, and AuthUser are legacy identity fields kept only for
+// backward compatibility: they are optional and are NOT sent by default. When
+// explicitly provided they are emitted as X-OP-* headers, but the server does
+// not validate them. The remaining fields form the JSON body. StartTime and
+// EndTime are Unix seconds (not milliseconds).
 type CreateMessageSummaryTaskRequest struct {
-	CorpID     int64  `json:"-"`
-	AgentID    int64  `json:"-"`
-	AuthUser   string `json:"-"`
 	UgateToken string `json:"-"`
+
+	// Deprecated: optional and only sent as X-OP-CORP-ID when non-zero. The
+	// server does not validate this header.
+	CorpID int64 `json:"-"`
+	// Deprecated: optional and only sent as X-OP-AGENT-ID when non-zero. The
+	// server does not validate this header.
+	AgentID int64 `json:"-"`
+	// Deprecated: optional and only sent as X-OP-AUTH-USER when non-blank. The
+	// server does not validate this header.
+	AuthUser string `json:"-"`
 
 	Intent            string   `json:"intent"`
 	StartTime         int64    `json:"startTime,omitempty"`
@@ -85,13 +96,21 @@ func (r CreateMessageSummaryTaskResult) RawJSON() json.RawMessage {
 	return append(json.RawMessage(nil), r.raw...)
 }
 
-// GetMessageSummaryTaskRequest queries one task by ID using the same bot
-// identity that created it.
+// GetMessageSummaryTaskRequest queries one task by ID. UgateToken is the
+// required user identity carrier for GET (missing it returns 50013/52002).
+// CorpID, AgentID, and AuthUser are legacy optional identity fields kept only
+// for backward compatibility; they are not sent by default.
 type GetMessageSummaryTaskRequest struct {
-	CorpID   int64
-	AgentID  int64
+	UgateToken string
+
+	// Deprecated: optional and only sent as X-OP-CORP-ID when non-zero.
+	CorpID int64
+	// Deprecated: optional and only sent as X-OP-AGENT-ID when non-zero.
+	AgentID int64
+	// Deprecated: optional and only sent as X-OP-AUTH-USER when non-blank.
 	AuthUser string
-	TaskID   string
+
+	TaskID string
 }
 
 // GetMessageSummaryTaskResult is one polled task snapshot. Summary is present
@@ -225,38 +244,53 @@ func (s MessageSummaryService) GetTask(ctx context.Context, request GetMessageSu
 }
 
 func (s MessageSummaryService) createHeaders(request CreateMessageSummaryTaskRequest) http.Header {
-	headers := http.Header{
-		"X-OP-CORP-ID":   {strconv.FormatInt(request.CorpID, 10)},
-		"X-OP-AGENT-ID":  {strconv.FormatInt(request.AgentID, 10)},
-		"X-OP-AUTH-USER": {request.AuthUser},
-		"LOGID":          {strconv.FormatInt(s.logIDs.Next(), 10)},
+	headers := http.Header{"LOGID": {strconv.FormatInt(s.logIDs.Next(), 10)}}
+	if token := strings.TrimSpace(request.UgateToken); token != "" {
+		headers.Set("Ugate-Token", token)
 	}
-	if strings.TrimSpace(request.UgateToken) != "" {
-		headers.Set("Ugate-Token", request.UgateToken)
+	// X-OP-* headers are only emitted for backward compatibility when the
+	// caller explicitly supplies the legacy identity fields; they are not
+	// required and the server does not validate them.
+	if request.CorpID != 0 {
+		headers.Set("X-OP-CORP-ID", strconv.FormatInt(request.CorpID, 10))
+	}
+	if request.AgentID != 0 {
+		headers.Set("X-OP-AGENT-ID", strconv.FormatInt(request.AgentID, 10))
+	}
+	if user := strings.TrimSpace(request.AuthUser); user != "" {
+		headers.Set("X-OP-AUTH-USER", user)
 	}
 	return headers
 }
 
 func (s MessageSummaryService) getHeaders(request GetMessageSummaryTaskRequest) http.Header {
-	return http.Header{
-		"X-OP-CORP-ID":   {strconv.FormatInt(request.CorpID, 10)},
-		"X-OP-AGENT-ID":  {strconv.FormatInt(request.AgentID, 10)},
-		"X-OP-AUTH-USER": {request.AuthUser},
-		"LOGID":          {strconv.FormatInt(s.logIDs.Next(), 10)},
+	headers := http.Header{"LOGID": {strconv.FormatInt(s.logIDs.Next(), 10)}}
+	if token := strings.TrimSpace(request.UgateToken); token != "" {
+		headers.Set("Ugate-Token", token)
 	}
+	if request.CorpID != 0 {
+		headers.Set("X-OP-CORP-ID", strconv.FormatInt(request.CorpID, 10))
+	}
+	if request.AgentID != 0 {
+		headers.Set("X-OP-AGENT-ID", strconv.FormatInt(request.AgentID, 10))
+	}
+	if user := strings.TrimSpace(request.AuthUser); user != "" {
+		headers.Set("X-OP-AUTH-USER", user)
+	}
+	return headers
 }
 
 func (s MessageSummaryService) validateCreate(request CreateMessageSummaryTaskRequest) error {
-	if !validCorpID(request.CorpID) {
-		return sdkerrors.NewConfig("CorpID", "must be 1 or at least 2100000000")
+	if strings.TrimSpace(request.UgateToken) == "" {
+		return sdkerrors.NewConfig("UgateToken", "must not be blank")
 	}
-	if request.AgentID < 1 {
-		return sdkerrors.NewConfig("AgentID", "must be positive")
+	if request.CorpID != 0 && !validCorpID(request.CorpID) {
+		return sdkerrors.NewConfig("CorpID", "when provided must be 1 or at least 2100000000")
+	}
+	if request.AgentID != 0 && request.AgentID < 1 {
+		return sdkerrors.NewConfig("AgentID", "when provided must be positive")
 	}
 	authUser := strings.TrimSpace(request.AuthUser)
-	if authUser == "" {
-		return sdkerrors.NewConfig("AuthUser", "must not be blank")
-	}
 	if strings.TrimSpace(request.Intent) == "" {
 		return sdkerrors.NewConfig("Intent", "must not be blank")
 	}
@@ -321,14 +355,14 @@ func validCorpID(corpID int64) bool {
 }
 
 func (s MessageSummaryService) validateGet(request GetMessageSummaryTaskRequest) error {
-	if !validCorpID(request.CorpID) {
-		return sdkerrors.NewConfig("CorpID", "must be 1 or at least 2100000000")
+	if strings.TrimSpace(request.UgateToken) == "" {
+		return sdkerrors.NewConfig("UgateToken", "must not be blank")
 	}
-	if request.AgentID < 1 {
-		return sdkerrors.NewConfig("AgentID", "must be positive")
+	if request.CorpID != 0 && !validCorpID(request.CorpID) {
+		return sdkerrors.NewConfig("CorpID", "when provided must be 1 or at least 2100000000")
 	}
-	if strings.TrimSpace(request.AuthUser) == "" {
-		return sdkerrors.NewConfig("AuthUser", "must not be blank")
+	if request.AgentID != 0 && request.AgentID < 1 {
+		return sdkerrors.NewConfig("AgentID", "when provided must be positive")
 	}
 	if !taskIDPattern.MatchString(request.TaskID) {
 		return sdkerrors.NewConfig("TaskID", "must be a valid UUID")

@@ -5,19 +5,19 @@
 - Add `client.Bot.MessageSummary` async generic message summary tasks:
   `CreateTask` (`POST /im/messageSummaryTasks`) and `GetTask`
   (`GET /im/messageSummaryTasks?taskId=...`) with the documented `Bearer-`
-  auth headers, `X-OP-*` identity headers, optional `Ugate-Token`, envelope-C
-  (bizCode) parsing, typed error propagation, and local input validation. No
-  new dependencies.
-
-## Unreleased
+  auth headers and envelope-C (bizCode) parsing, typed error propagation, and
+  local input validation. `UgateToken` is a required user identity for both
+  POST and GET (real-service verified: the server does not validate `X-OP-*`
+  headers and returns 50013/52002 when `Ugate-Token` is missing). The legacy
+  `CorpID` / `AgentID` / `AuthUser` fields are optional and deprecated: they are
+  only emitted as `X-OP-*` headers when explicitly provided and are not sent by
+  default. No new dependencies.
 
 - Refactored the no-installed-user SDK surface into real `bot/**`, `user/**`,
   and `userauthorization` packages. Removed prior root capability type paths
   and SDK-owned `personal` terminology without compatibility aliases. Service
   routes, payload keys, authentication, envelopes, and runtime behavior are
   unchanged.
-
-## Unreleased
 
 - Bootstrap the independent Go module and repository documentation.
 - Add an app-token-aware `Client` with concurrency-safe token caching.

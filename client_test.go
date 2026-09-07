@@ -875,10 +875,11 @@ func TestBotMessageSummaryWiringThroughClient(t *testing.T) {
 	client := newFixtureClient(t, server, time.Now)
 
 	created, err := client.Bot.MessageSummary.CreateTask(context.Background(), im.CreateMessageSummaryTaskRequest{
-		CorpID:   1,
-		AgentID:  6752,
-		AuthUser: "zhangsan",
-		Intent:   "重点总结风险和待办",
+		CorpID:     1,
+		AgentID:    6752,
+		AuthUser:   "zhangsan",
+		UgateToken: "ugate-secret-token",
+		Intent:     "重点总结风险和待办",
 	})
 	if err != nil {
 		t.Fatalf("CreateTask() error = %v", err)
@@ -888,10 +889,11 @@ func TestBotMessageSummaryWiringThroughClient(t *testing.T) {
 	}
 
 	fetched, err := client.Bot.MessageSummary.GetTask(context.Background(), im.GetMessageSummaryTaskRequest{
-		CorpID:   1,
-		AgentID:  6752,
-		AuthUser: "zhangsan",
-		TaskID:   created.TaskID,
+		CorpID:     1,
+		AgentID:    6752,
+		AuthUser:   "zhangsan",
+		UgateToken: "ugate-secret-token",
+		TaskID:     created.TaskID,
 	})
 	if err != nil {
 		t.Fatalf("GetTask() error = %v", err)

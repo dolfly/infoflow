@@ -225,10 +225,10 @@ if err == nil { fmt.Println(string(result.RawJSON())) }
 
 | 字段 | 含义 | 必填/约束 |
 |-|-|-|
-| `CorpID` | `X-OP-CORP-ID` | 必填，取值 1 或 >= 2100000000 |
-| `AgentID` | `X-OP-AGENT-ID` | 必填，>= 1 |
-| `AuthUser` | `X-OP-AUTH-USER` | 必填，被总结用户 uuapId |
-| `UgateToken` | `Ugate-Token` | 可选；`keyword` 非空（搜索路径）时必须提供，仅 POST 使用，禁止落日志 |
+| `UgateToken` | `Ugate-Token` | **必填**用户身份载体（POST 与 GET 均需，真实服务实测缺失返回 50013/52002）；禁止落日志 |
+| `CorpID` | `X-OP-CORP-ID` | 可选/Deprecated；仅显式提供时发送，服务端不校验，取值 1 或 >= 2100000000 |
+| `AgentID` | `X-OP-AGENT-ID` | 可选/Deprecated；仅显式提供时发送，服务端不校验，>= 1 |
+| `AuthUser` | `X-OP-AUTH-USER` | 可选/Deprecated；仅显式提供时发送，服务端不校验，被总结用户 uuapId |
 | `Intent` | 用户意图 | 必填，非空白，<= 500 字符 |
 | `StartTime` / `EndTime` | 时间范围（Unix **秒**） | 可选；同时提供时需 `StartTime < EndTime` |
 | `Keyword` | 搜索关键词 | 可选，<= 20 字符 |
@@ -240,20 +240,21 @@ if err == nil { fmt.Println(string(result.RawJSON())) }
 bizCode `730004`（受理状态未知）时 `AcceptanceUnknown=true`，仅返回 `TaskID`，应调用
 `GetTask` 确认任务是否已创建，不要重复提交。其余非 200 业务码为 `BusinessError`。
 
-`GetMessageSummaryTaskRequest` 包含 `CorpID`、`AgentID`、`AuthUser` 与 `TaskID`（合法 UUID）。
+`GetMessageSummaryTaskRequest` 包含 `UgateToken`（必填）与 `TaskID`（合法 UUID）；
+`CorpID`、`AgentID`、`AuthUser` 为可选/Deprecated 遗留身份字段，仅显式提供时发送
+`X-OP-*` 头（默认不发送，服务端不校验）。
 `GetMessageSummaryTaskResult` 返回 `TaskID`、`Status`、`Summary`（SUCCESS/PARTIAL_SUCCESS）、
 `ErrorMsg`（FAILED）与 `ExpireAt`。任务自身 `FAILED` 时 `bizCode` 仍为 200，需读 `Status`；
 查询类业务错误（如 `730001`/`730002`）为 `BusinessError`。结果与错误的 `RawJSON()` 返回防御性拷贝。
 
 ```go
 created, err := client.Bot.MessageSummary.CreateTask(ctx, im.CreateMessageSummaryTaskRequest{
-	CorpID: 1, AgentID: 6752, AuthUser: "zhangsan",
 	UgateToken: ugateToken, Intent: "重点总结风险和待办",
 })
 taskID := created.TaskID
 
 task, err := client.Bot.MessageSummary.GetTask(ctx, im.GetMessageSummaryTaskRequest{
-	CorpID: 1, AgentID: 6752, AuthUser: "zhangsan", TaskID: taskID,
+	UgateToken: ugateToken, TaskID: taskID,
 })
 fmt.Println(task.Status, task.Summary, task.ErrorMsg)
 ```

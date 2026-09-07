@@ -20,6 +20,7 @@ const (
 	testCorpID    = 1
 	testAgentID   = 6752
 	testAuthUser  = "zhangsan"
+	testUgate     = "ugate-secret-token"
 	testTaskID    = "3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63"
 	testExpireAt  = 1767312000000
 	testStartTime = 1735689600
@@ -82,7 +83,7 @@ func TestCreateMessageSummaryTaskExactHeadersAndBody(t *testing.T) {
 		CorpID:            testCorpID,
 		AgentID:           testAgentID,
 		AuthUser:          testAuthUser,
-		UgateToken:        "ugate-secret-token",
+		UgateToken:        testUgate,
 		Intent:            "重点总结风险和待办",
 		StartTime:         testStartTime,
 		EndTime:           testEndTime,
@@ -103,7 +104,11 @@ func TestCreateMessageSummaryTaskExactHeadersAndBody(t *testing.T) {
 	if got := gotHeaders.Get("Authorization"); got != "Bearer-"+testkit.Token {
 		t.Fatalf("Authorization = %q", got)
 	}
-	if got := gotHeaders.Get("X-OP-CORP-ID"); got != "1" {
+	if got := gotHeaders.Get("Ugate-Token"); got != testUgate {
+		t.Fatalf("Ugate-Token = %q", got)
+	}
+	// Legacy identity fields are only emitted when explicitly provided.
+	if got := gotHeaders.Get("X-OP-CORP-ID"); got != strconv.FormatInt(testCorpID, 10) {
 		t.Fatalf("X-OP-CORP-ID = %q", got)
 	}
 	if got := gotHeaders.Get("X-OP-AGENT-ID"); got != strconv.FormatInt(testAgentID, 10) {
@@ -111,9 +116,6 @@ func TestCreateMessageSummaryTaskExactHeadersAndBody(t *testing.T) {
 	}
 	if got := gotHeaders.Get("X-OP-AUTH-USER"); got != testAuthUser {
 		t.Fatalf("X-OP-AUTH-USER = %q", got)
-	}
-	if got := gotHeaders.Get("Ugate-Token"); got != "ugate-secret-token" {
-		t.Fatalf("Ugate-Token = %q", got)
 	}
 	if _, err := strconv.ParseInt(gotHeaders.Get("LOGID"), 10, 64); err != nil {
 		t.Fatalf("LOGID = %q is not a pure number: %v", gotHeaders.Get("LOGID"), err)
@@ -128,7 +130,34 @@ func TestCreateMessageSummaryTaskExactHeadersAndBody(t *testing.T) {
 	}
 }
 
-func TestCreateMessageSummaryTaskMinimalBodyAndNoUgate(t *testing.T) {
+func TestCreateMessageSummaryTaskOmitsLegacyHeadersByDefault(t *testing.T) {
+	var gotHeaders http.Header
+	var requestBody []byte
+	service := newSummaryTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		requestBody = testkit.ReadRequestBody(t, r)
+		testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"accepted","bizData":{"taskId":"`+testTaskID+`","status":"PENDING","expireAt":1767312000000}}}`)
+	})
+
+	_, err := service.CreateTask(context.Background(), CreateMessageSummaryTaskRequest{
+		UgateToken: testUgate,
+		Intent:     "重点总结风险和待办",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	for _, key := range []string{"X-OP-CORP-ID", "X-OP-AGENT-ID", "X-OP-AUTH-USER"} {
+		if got := gotHeaders.Get(key); got != "" {
+			t.Fatalf("%s = %q, want absent by default", key, got)
+		}
+	}
+	if got := gotHeaders.Get("Ugate-Token"); got != testUgate {
+		t.Fatalf("Ugate-Token = %q", got)
+	}
+	testkit.AssertJSONEqual(t, requestBody, `{"intent":"重点总结风险和待办"}`)
+}
+
+func TestCreateMessageSummaryTaskMinimalBodyAndRequiredUgate(t *testing.T) {
 	var requestBody []byte
 	var gotUgate string
 	service := newSummaryTestService(t, func(w http.ResponseWriter, r *http.Request) {
@@ -138,17 +167,38 @@ func TestCreateMessageSummaryTaskMinimalBodyAndNoUgate(t *testing.T) {
 	})
 
 	_, err := service.CreateTask(context.Background(), CreateMessageSummaryTaskRequest{
-		CorpID:   testCorpID,
-		AgentID:  testAgentID,
-		AuthUser: testAuthUser,
-		Intent:   "重点总结风险和待办",
+		UgateToken: testUgate,
+		Intent:     "重点总结风险和待办",
 	})
 	if err != nil {
 		t.Fatalf("CreateTask() error = %v", err)
 	}
 	testkit.AssertJSONEqual(t, requestBody, `{"intent":"重点总结风险和待办"}`)
-	if gotUgate != "" {
-		t.Fatalf("Ugate-Token = %q, want empty when not provided", gotUgate)
+	if gotUgate != testUgate {
+		t.Fatalf("Ugate-Token = %q, want %q", gotUgate, testUgate)
+	}
+}
+
+func TestCreateMessageSummaryTaskTrimsIdentityHeaderValues(t *testing.T) {
+	var gotHeaders http.Header
+	service := newSummaryTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"accepted","bizData":{"taskId":"`+testTaskID+`","status":"PENDING","expireAt":1767312000000}}}`)
+	})
+
+	_, err := service.CreateTask(context.Background(), CreateMessageSummaryTaskRequest{
+		UgateToken: "  " + testUgate + "\n",
+		AuthUser:   "\t" + testAuthUser + " ",
+		Intent:     "重点总结风险和待办",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	if got := gotHeaders.Get("Ugate-Token"); got != testUgate {
+		t.Fatalf("Ugate-Token = %q, want trimmed %q", got, testUgate)
+	}
+	if got := gotHeaders.Get("X-OP-AUTH-USER"); got != testAuthUser {
+		t.Fatalf("X-OP-AUTH-USER = %q, want trimmed %q", got, testAuthUser)
 	}
 }
 
@@ -158,10 +208,8 @@ func TestCreateMessageSummaryTaskAcceptanceUnknown(t *testing.T) {
 	})
 
 	result, err := service.CreateTask(context.Background(), CreateMessageSummaryTaskRequest{
-		CorpID:   testCorpID,
-		AgentID:  testAgentID,
-		AuthUser: testAuthUser,
-		Intent:   "重点总结风险和待办",
+		UgateToken: testUgate,
+		Intent:     "重点总结风险和待办",
 	})
 	if err != nil {
 		t.Fatalf("CreateTask() error = %v", err)
@@ -199,10 +247,8 @@ func TestCreateMessageSummaryTaskBusinessErrorAndTopLevelError(t *testing.T) {
 				testkit.WriteJSON(w, http.StatusOK, tt.response)
 			})
 			_, err := service.CreateTask(context.Background(), CreateMessageSummaryTaskRequest{
-				CorpID:   testCorpID,
-				AgentID:  testAgentID,
-				AuthUser: testAuthUser,
-				Intent:   "重点总结风险和待办",
+				UgateToken: testUgate,
+				Intent:     "重点总结风险和待办",
 			})
 			assertSummaryBusinessError(t, err, tt.wantCode)
 		})
@@ -225,10 +271,8 @@ func TestCreateMessageSummaryTaskMalformedResponses(t *testing.T) {
 				testkit.WriteJSON(w, http.StatusOK, tt.response)
 			})
 			_, err := service.CreateTask(context.Background(), CreateMessageSummaryTaskRequest{
-				CorpID:   testCorpID,
-				AgentID:  testAgentID,
-				AuthUser: testAuthUser,
-				Intent:   "重点总结风险和待办",
+				UgateToken: testUgate,
+				Intent:     "重点总结风险和待办",
 			})
 			assertSummaryMalformedError(t, err)
 		})
@@ -244,68 +288,68 @@ func TestCreateMessageSummaryTaskValidationMakesNoRequest(t *testing.T) {
 	}{
 		{
 			name:    "nil context",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x"},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x"},
 			ctxNil:  true,
 		},
 		{
-			name:    "corp id too small",
-			request: CreateMessageSummaryTaskRequest{CorpID: 100, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x"},
+			name:    "blank ugate token",
+			request: CreateMessageSummaryTaskRequest{UgateToken: "  ", Intent: "x"},
 		},
 		{
-			name:    "agent id zero",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: 0, AuthUser: testAuthUser, Intent: "x"},
+			name:    "invalid corp id when provided",
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, CorpID: 100, Intent: "x"},
 		},
 		{
-			name:    "blank auth user",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: "  ", Intent: "x"},
+			name:    "negative agent id when provided",
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, AgentID: -5, Intent: "x"},
 		},
 		{
 			name:    "blank intent",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "  "},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "  "},
 		},
 		{
 			name:    "intent too long",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: strings.Repeat("a", 501)},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: strings.Repeat("a", 501)},
 		},
 		{
 			name:    "start time in the future",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", StartTime: now.Unix() + 120},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", StartTime: now.Unix() + 120},
 		},
 		{
 			name:    "start time before three years",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", StartTime: now.AddDate(-3, 0, 0).Unix() - 1},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", StartTime: now.AddDate(-3, 0, 0).Unix() - 1},
 		},
 		{
 			name:    "end before start",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", StartTime: now.Unix() - 100, EndTime: now.Unix() - 200},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", StartTime: now.Unix() - 100, EndTime: now.Unix() - 200},
 		},
 		{
 			name:    "end time in the future",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", EndTime: now.Unix() + 120},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", EndTime: now.Unix() + 120},
 		},
 		{
 			name:    "keyword too long",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", Keyword: strings.Repeat("k", 21)},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", Keyword: strings.Repeat("k", 21)},
 		},
 		{
 			name:    "too many group ids",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", GroupIDs: make([]int64, 101)},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", GroupIDs: make([]int64, 101)},
 		},
 		{
 			name:    "group id not positive",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", GroupIDs: []int64{0}},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", GroupIDs: []int64{0}},
 		},
 		{
 			name:    "double chat contains self",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", DoubleChatUserIDs: []string{testAuthUser}},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, AuthUser: testAuthUser, Intent: "x", DoubleChatUserIDs: []string{testAuthUser}},
 		},
 		{
 			name:    "double chat item too long",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", DoubleChatUserIDs: []string{strings.Repeat("u", 129)}},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", DoubleChatUserIDs: []string{strings.Repeat("u", 129)}},
 		},
 		{
 			name:    "speaker user too long",
-			request: CreateMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, Intent: "x", SpeakerUserID: strings.Repeat("s", 129)},
+			request: CreateMessageSummaryTaskRequest{UgateToken: testUgate, Intent: "x", SpeakerUserID: strings.Repeat("s", 129)},
 		},
 	}
 	for _, tt := range tests {
@@ -335,10 +379,11 @@ func TestGetMessageSummaryTaskExactQueryAndHeaders(t *testing.T) {
 	})
 
 	result, err := service.GetTask(context.Background(), GetMessageSummaryTaskRequest{
-		CorpID:   testCorpID,
-		AgentID:  testAgentID,
-		AuthUser: testAuthUser,
-		TaskID:   testTaskID,
+		CorpID:     testCorpID,
+		AgentID:    testAgentID,
+		AuthUser:   testAuthUser,
+		UgateToken: testUgate,
+		TaskID:     testTaskID,
 	})
 	if err != nil {
 		t.Fatalf("GetTask() error = %v", err)
@@ -355,7 +400,11 @@ func TestGetMessageSummaryTaskExactQueryAndHeaders(t *testing.T) {
 	if got := gotHeaders.Get("Authorization"); got != "Bearer-"+testkit.Token {
 		t.Fatalf("Authorization = %q", got)
 	}
-	if got := gotHeaders.Get("X-OP-CORP-ID"); got != "1" {
+	// GET requires Ugate-Token per real-service smoke (50013/52002 when absent).
+	if got := gotHeaders.Get("Ugate-Token"); got != testUgate {
+		t.Fatalf("Ugate-Token = %q", got)
+	}
+	if got := gotHeaders.Get("X-OP-CORP-ID"); got != strconv.FormatInt(testCorpID, 10) {
 		t.Fatalf("X-OP-CORP-ID = %q", got)
 	}
 	if got := gotHeaders.Get("X-OP-AGENT-ID"); got != strconv.FormatInt(testAgentID, 10) {
@@ -363,9 +412,6 @@ func TestGetMessageSummaryTaskExactQueryAndHeaders(t *testing.T) {
 	}
 	if got := gotHeaders.Get("X-OP-AUTH-USER"); got != testAuthUser {
 		t.Fatalf("X-OP-AUTH-USER = %q", got)
-	}
-	if got := gotHeaders.Get("Ugate-Token"); got != "" {
-		t.Fatalf("Ugate-Token = %q, want absent on GET", got)
 	}
 	if _, err := strconv.ParseInt(gotHeaders.Get("LOGID"), 10, 64); err != nil {
 		t.Fatalf("LOGID = %q is not a pure number: %v", gotHeaders.Get("LOGID"), err)
@@ -375,13 +421,60 @@ func TestGetMessageSummaryTaskExactQueryAndHeaders(t *testing.T) {
 	}
 }
 
+func TestGetMessageSummaryTaskOmitsLegacyHeadersByDefault(t *testing.T) {
+	var gotHeaders http.Header
+	service := newSummaryTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"success","bizData":{"taskId":"`+testTaskID+`","status":"SUCCESS","result":{"summary":"s"},"error":null,"expireAt":1767312000000}}}`)
+	})
+
+	_, err := service.GetTask(context.Background(), GetMessageSummaryTaskRequest{
+		UgateToken: testUgate,
+		TaskID:     testTaskID,
+	})
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+	for _, key := range []string{"X-OP-CORP-ID", "X-OP-AGENT-ID", "X-OP-AUTH-USER"} {
+		if got := gotHeaders.Get(key); got != "" {
+			t.Fatalf("%s = %q, want absent by default", key, got)
+		}
+	}
+	if got := gotHeaders.Get("Ugate-Token"); got != testUgate {
+		t.Fatalf("Ugate-Token = %q", got)
+	}
+}
+
+func TestGetMessageSummaryTaskTrimsIdentityHeaderValues(t *testing.T) {
+	var gotHeaders http.Header
+	service := newSummaryTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"success","bizData":{"taskId":"`+testTaskID+`","status":"RUNNING","result":null,"error":null,"expireAt":1767312000000}}}`)
+	})
+
+	_, err := service.GetTask(context.Background(), GetMessageSummaryTaskRequest{
+		UgateToken: "  " + testUgate + "\n",
+		AuthUser:   "\t" + testAuthUser + " ",
+		TaskID:     testTaskID,
+	})
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+	if got := gotHeaders.Get("Ugate-Token"); got != testUgate {
+		t.Fatalf("Ugate-Token = %q, want trimmed %q", got, testUgate)
+	}
+	if got := gotHeaders.Get("X-OP-AUTH-USER"); got != testAuthUser {
+		t.Fatalf("X-OP-AUTH-USER = %q, want trimmed %q", got, testAuthUser)
+	}
+}
+
 func TestGetMessageSummaryTaskSuccessAndFailedStatus(t *testing.T) {
 	t.Run("success summary", func(t *testing.T) {
 		service := newSummaryTestService(t, func(w http.ResponseWriter, r *http.Request) {
 			testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"success","bizData":{"taskId":"`+testTaskID+`","status":"SUCCESS","result":{"summary":"line one\nline two\t tabbed"},"error":null,"expireAt":1767312000000}}}`)
 		})
 		result, err := service.GetTask(context.Background(), GetMessageSummaryTaskRequest{
-			CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: testTaskID,
+			UgateToken: testUgate, TaskID: testTaskID,
 		})
 		if err != nil {
 			t.Fatalf("GetTask() error = %v", err)
@@ -398,7 +491,7 @@ func TestGetMessageSummaryTaskSuccessAndFailedStatus(t *testing.T) {
 			testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"success","bizData":{"taskId":"`+testTaskID+`","status":"FAILED","result":null,"error":{"errorMsg":"keyword search returned no results"},"expireAt":1767312000000}}}`)
 		})
 		result, err := service.GetTask(context.Background(), GetMessageSummaryTaskRequest{
-			CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: testTaskID,
+			UgateToken: testUgate, TaskID: testTaskID,
 		})
 		if err != nil {
 			t.Fatalf("GetTask() error = %v", err)
@@ -414,7 +507,7 @@ func TestGetMessageSummaryTaskBusinessError(t *testing.T) {
 		testkit.WriteJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":730002,"bizMsg":"task not found or expired","bizData":null}}`)
 	})
 	_, err := service.GetTask(context.Background(), GetMessageSummaryTaskRequest{
-		CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: testTaskID,
+		UgateToken: testUgate, TaskID: testTaskID,
 	})
 	assertSummaryBusinessError(t, err, "730002")
 }
@@ -425,12 +518,12 @@ func TestGetMessageSummaryTaskValidationMakesNoRequest(t *testing.T) {
 		request GetMessageSummaryTaskRequest
 		ctxNil  bool
 	}{
-		{name: "nil context", request: GetMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: testTaskID}, ctxNil: true},
-		{name: "corp id too small", request: GetMessageSummaryTaskRequest{CorpID: 100, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: testTaskID}},
-		{name: "agent id zero", request: GetMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: 0, AuthUser: testAuthUser, TaskID: testTaskID}},
-		{name: "blank auth user", request: GetMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: "", TaskID: testTaskID}},
-		{name: "empty task id", request: GetMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: ""}},
-		{name: "not a uuid", request: GetMessageSummaryTaskRequest{CorpID: testCorpID, AgentID: testAgentID, AuthUser: testAuthUser, TaskID: "not-a-uuid"}},
+		{name: "nil context", request: GetMessageSummaryTaskRequest{UgateToken: testUgate, TaskID: testTaskID}, ctxNil: true},
+		{name: "blank ugate token", request: GetMessageSummaryTaskRequest{UgateToken: " ", TaskID: testTaskID}},
+		{name: "invalid corp id when provided", request: GetMessageSummaryTaskRequest{UgateToken: testUgate, CorpID: 100, TaskID: testTaskID}},
+		{name: "negative agent id when provided", request: GetMessageSummaryTaskRequest{UgateToken: testUgate, AgentID: -3, TaskID: testTaskID}},
+		{name: "empty task id", request: GetMessageSummaryTaskRequest{UgateToken: testUgate, TaskID: ""}},
+		{name: "not a uuid", request: GetMessageSummaryTaskRequest{UgateToken: testUgate, TaskID: "not-a-uuid"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
