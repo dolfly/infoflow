@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add `client.Bot.MessageSummary` async generic message summary tasks:
+  `CreateTask` (`POST /im/messageSummaryTasks`) and `GetTask`
+  (`GET /im/messageSummaryTasks?taskId=...`) with the documented `Bearer-`
+  auth headers, `X-OP-*` identity headers, optional `Ugate-Token`, envelope-C
+  (bizCode) parsing, typed error propagation, and local input validation. No
+  new dependencies.
+
+## Unreleased
+
 - Refactored the no-installed-user SDK surface into real `bot/**`, `user/**`,
   and `userauthorization` packages. Removed prior root capability type paths
   and SDK-owned `personal` terminology without compatibility aliases. Service

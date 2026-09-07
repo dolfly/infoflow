@@ -79,6 +79,59 @@ func DecodeBusiness(raw []byte) (Envelope, error) {
 	return env, nil
 }
 
+// BusinessEnvelopeC is the platform's nested business envelope used by the
+// message summary routes: { code: "ok", data: { bizCode, bizMsg, bizData } }.
+// BizData is empty when the server returns no payload (bizData null).
+type BusinessEnvelopeC struct {
+	BizCode string
+	BizMsg  string
+	BizData json.RawMessage
+	raw     []byte
+}
+
+// RawJSON returns the complete original response defensively copied.
+func (e BusinessEnvelopeC) RawJSON() json.RawMessage {
+	return json.RawMessage(append([]byte(nil), e.raw...))
+}
+
+// DecodeEnvelopeC decodes the envelope-C (bizCode) profile used by the generic
+// message summary endpoints. Unlike DecodeBusiness it does not classify
+// bizCode: callers map the documented route codes (for example 200, 730004)
+// themselves.
+func DecodeEnvelopeC(raw []byte) (BusinessEnvelopeC, error) {
+	env, err := Decode(raw)
+	if err != nil {
+		return BusinessEnvelopeC{}, err
+	}
+	if env.Code != "ok" {
+		return BusinessEnvelopeC{}, sdkerrors.NewBusiness(env.Code, env.Message, env.raw)
+	}
+	data, err := object(env.Data)
+	if err != nil {
+		return BusinessEnvelopeC{}, sdkerrors.NewMalformed("business data is invalid", raw, err)
+	}
+	bizCode, err := platformCodeAt(data, "bizCode")
+	if err != nil {
+		return BusinessEnvelopeC{}, sdkerrors.NewMalformed("business bizCode is missing or invalid", raw, err)
+	}
+	bizMsg, _ := stringAt(data, "bizMsg")
+	bizData := append(json.RawMessage(nil), data["bizData"]...)
+	return BusinessEnvelopeC{
+		BizCode: bizCode,
+		BizMsg:  bizMsg,
+		BizData: bizData,
+		raw:     append([]byte(nil), raw...),
+	}, nil
+}
+
+func platformCodeAt(value map[string]json.RawMessage, name string) (string, error) {
+	rawCode, ok := value[name]
+	if !ok {
+		return "", errors.New("missing " + name)
+	}
+	return platformCode(rawCode)
+}
+
 // DecodeLegacyBFlex decodes the qyOpenAPI calendar and meeting response
 // envelope. These routes use an outer success marker and may add one nested
 // status envelope.

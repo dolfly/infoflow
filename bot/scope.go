@@ -12,11 +12,12 @@ import (
 )
 
 type Scope struct {
-	Calendar  calendar.Service
-	IM        im.Service
-	Meeting   meeting.Service
-	Robot     robot.Service
-	Events    *events.Dispatcher
-	Webhook   webhook.Service
-	WebSocket websocket.Service
+	Calendar       calendar.Service
+	IM             im.Service
+	Meeting        meeting.Service
+	MessageSummary im.MessageSummaryService
+	Robot          robot.Service
+	Events         *events.Dispatcher
+	Webhook        webhook.Service
+	WebSocket      websocket.Service
 }

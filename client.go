@@ -61,6 +61,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	message := im.NewMessageService(transportClient, tokens, internalruntime.NewMessageIDGenerator(now))
 	group := im.NewGroupService(transportClient, tokens)
 	logIDs := internalruntime.NewMessageIDGenerator(now)
+	summary := im.NewMessageSummaryService(transportClient, tokens, logIDs, now)
 	robotService := robot.NewService(transportClient, tokens, logIDs)
 	applicationBase := normalized.baseURL
 	if !normalized.baseURLExplicit {
@@ -84,7 +85,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	})
 	return &Client{
 		Bot: bot.Scope{
-			Calendar: calendarService, IM: im.Service{Message: message, Group: group, Menu: robot.NewMenuService(transportClient, tokens)}, Meeting: meetingService, Robot: robotService,
+			Calendar: calendarService, IM: im.Service{Message: message, Group: group, Menu: robot.NewMenuService(transportClient, tokens)}, Meeting: meetingService, MessageSummary: summary, Robot: robotService,
 			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
 		User:              userScope,

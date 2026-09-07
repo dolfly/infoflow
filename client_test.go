@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 )
 
 const (
@@ -846,5 +848,55 @@ func TestInjectedHTTPClientStillUsesRequestDeadline(t *testing.T) {
 	var target *HTTPError
 	if !errors.As(err, &target) || target.StatusCode != 0 {
 		t.Fatalf("error = %T %#v, want network *HTTPError", err, err)
+	}
+}
+
+func TestBotMessageSummaryWiringThroughClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			respondWithToken(w, 7200)
+			return
+		case "/api/v1/im/messageSummaryTasks":
+			if r.Method == http.MethodGet {
+				if got := r.URL.Query().Get("taskId"); got != "3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63" {
+					t.Errorf("taskId query = %q", got)
+				}
+				writeJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"success","bizData":{"taskId":"3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63","status":"SUCCESS","result":{"summary":"summary text"},"error":null,"expireAt":1767312000000}}}`)
+				return
+			}
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"accepted","bizData":{"taskId":"3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63","status":"PENDING","expireAt":1767312000000}}}`)
+			return
+		}
+		t.Errorf("unexpected path %s", r.URL.Path)
+	}))
+	defer server.Close()
+
+	client := newFixtureClient(t, server, time.Now)
+
+	created, err := client.Bot.MessageSummary.CreateTask(context.Background(), im.CreateMessageSummaryTaskRequest{
+		CorpID:   1,
+		AgentID:  6752,
+		AuthUser: "zhangsan",
+		Intent:   "重点总结风险和待办",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	if created.TaskID != "3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63" || created.Status != "PENDING" {
+		t.Fatalf("created = %#v", created)
+	}
+
+	fetched, err := client.Bot.MessageSummary.GetTask(context.Background(), im.GetMessageSummaryTaskRequest{
+		CorpID:   1,
+		AgentID:  6752,
+		AuthUser: "zhangsan",
+		TaskID:   created.TaskID,
+	})
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+	if fetched.Status != "SUCCESS" || fetched.Summary != "summary text" {
+		t.Fatalf("fetched = %#v", fetched)
 	}
 }

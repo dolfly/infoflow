@@ -3,7 +3,8 @@
 An idiomatic Go client for InfoFlow APIs. The current local-only build supports
 app-token authentication, text messages to users and groups, and the additive
 T4 realtime runtime: a shared event dispatcher, framework-neutral Webhook
-receive/registration, and reconnecting WebSocket sessions.
+receive/registration, and reconnecting WebSocket sessions. Bot async generic
+message summary tasks are available through `client.Bot.MessageSummary`.
 
 The module is not published and this repository intentionally has no remote.
 For local development, add this checkout to a `go.work` workspace. The future
