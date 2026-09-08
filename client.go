@@ -50,6 +50,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 		normalized.connectTimeout,
 		normalized.requestTimeout,
 		normalized.httpClient,
+		normalized.accessChannel,
 	)
 	tokens := auth.NewTokenManager(
 		transportClient,
@@ -67,7 +68,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	if !normalized.baseURLExplicit {
 		applicationBase = DefaultQyOpenAPIBaseURL
 	}
-	applicationTransport := transport.New(applicationBase, normalized.connectTimeout, normalized.requestTimeout, normalized.httpClient)
+	applicationTransport := transport.New(applicationBase, normalized.connectTimeout, normalized.requestTimeout, normalized.httpClient, normalized.accessChannel)
 	applicationTokens := auth.NewTokenManager(applicationTransport, normalized.appKey, normalized.appSecret, normalized.tokenRefreshSkew, now)
 	calendarService := botcalendar.NewService(applicationTransport, applicationTokens, internalruntime.NewMessageIDGenerator(now))
 	meetingService := botmeeting.NewService(applicationTransport, applicationTokens, internalruntime.NewMessageIDGenerator(now))
@@ -81,7 +82,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	websocketService := websocket.NewService(dispatcher, transportClient, tokens, logIDs, observer, normalized.realtime.OnError, normalized.appKey, normalized.appSecret, normalized.httpClient)
 	userScope, authorization := user.NewRuntime(normalized.user, user.RuntimeOptions{
 		ConnectTimeout: normalized.connectTimeout, RequestTimeout: normalized.requestTimeout,
-		HTTPClient: normalized.httpClient, Tokens: tokens,
+		HTTPClient: normalized.httpClient, AccessChannel: normalized.accessChannel, Tokens: tokens,
 	})
 	return &Client{
 		Bot: bot.Scope{

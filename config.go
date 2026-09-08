@@ -27,9 +27,13 @@ const (
 // owns that client's connection, proxy, and TLS policy; RequestTimeout still
 // applies as an SDK request deadline.
 type Config struct {
-	AppKey           string
-	AppSecret        string
-	BaseURL          string
+	AppKey    string
+	AppSecret string
+	BaseURL   string
+	// AccessChannel is the value sent in the X-OP-ACCESS-CHANNEL header on
+	// every HTTP request (including the app token request). When blank it
+	// defaults to "sdk".
+	AccessChannel    string
 	ConnectTimeout   time.Duration
 	RequestTimeout   time.Duration
 	TokenRefreshSkew time.Duration
@@ -79,6 +83,7 @@ type runtimeConfig struct {
 	appSecret        string
 	baseURL          string
 	baseURLExplicit  bool
+	accessChannel    string
 	connectTimeout   time.Duration
 	requestTimeout   time.Duration
 	tokenRefreshSkew time.Duration
@@ -129,12 +134,17 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 	if refreshSkew == 0 {
 		refreshSkew = defaultTokenRefreshSkew
 	}
+	accessChannel := strings.TrimSpace(cfg.AccessChannel)
+	if accessChannel == "" {
+		accessChannel = "sdk"
+	}
 
 	return runtimeConfig{
 		appKey:           cfg.AppKey,
 		appSecret:        cfg.AppSecret,
 		baseURL:          strings.TrimRight(baseURL, "/"),
 		baseURLExplicit:  baseURLExplicit,
+		accessChannel:    accessChannel,
 		connectTimeout:   connectTimeout,
 		requestTimeout:   requestTimeout,
 		tokenRefreshSkew: refreshSkew,

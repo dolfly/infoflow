@@ -61,8 +61,7 @@ func (s Service) call(ctx context.Context, route string, body any, shortcut bool
 		return Result{}, err
 	}
 	raw, err := s.transport.PostJSONWithHeaders(ctx, route, body, token, http.Header{
-		"LOGID":               []string{strconv.FormatInt(s.logIDs.Next(), 10)},
-		"X-OP-ACCESS-CHANNEL": []string{"sdk"},
+		"LOGID": []string{strconv.FormatInt(s.logIDs.Next(), 10)},
 	})
 	if err != nil {
 		return Result{}, err

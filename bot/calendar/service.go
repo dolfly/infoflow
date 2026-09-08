@@ -92,7 +92,7 @@ func (s Service) call(ctx context.Context, method, route string, query url.Value
 	if err != nil {
 		return nil, nil, err
 	}
-	headers := http.Header{"Content-Type": {"application/json; charset=utf-8"}, "LOGID": {strconv.FormatInt(s.logIDs.Next(), 10)}, "X-OP-ACCESS-CHANNEL": {"sdk"}}
+	headers := http.Header{"Content-Type": {"application/json; charset=utf-8"}, "LOGID": {strconv.FormatInt(s.logIDs.Next(), 10)}}
 	var raw []byte
 	switch method {
 	case http.MethodGet:
