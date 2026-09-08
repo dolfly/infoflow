@@ -428,17 +428,12 @@ func (s *MessageService) postFlat(ctx context.Context, path string, p any) error
 	if err != nil {
 		return err
 	}
-	var o struct {
-		ErrorCode    int    `json:"errcode"`
-		ErrorMessage string `json:"errmsg"`
-	}
-	if err := json.Unmarshal(raw, &o); err != nil {
-		return sdkerrors.NewMalformed("operation result is invalid", raw, err)
-	}
-	if o.ErrorCode != 0 {
-		return sdkerrors.NewBusiness(strconv.Itoa(o.ErrorCode), o.ErrorMessage, raw)
-	}
-	return nil
+	// The message-management routes use the standard nested B envelope
+	// ({code:"ok", data:{errcode:0}}). Accept the nested B form in addition to
+	// the historical flat A form ({errcode:0}) so that a server-side success is
+	// not misreported as a business failure and a nested business failure is not
+	// silently accepted. This mirrors the group-side successWithNestedErrcode.
+	return successWithNestedErrcode(raw, 0)
 }
 
 type VoiceTranscriptionResult struct {
@@ -574,8 +569,7 @@ func (s *MessageService) streaming(ctx context.Context, path string, p json.RawM
 		return nil, sdkerrors.NewConfig("streaming payload", "must be valid JSON")
 	}
 	headers := http.Header{
-		"LOGID":               []string{strconv.FormatInt(s.messageIDs.Next(), 10)},
-		"X-OP-ACCESS-CHANNEL": []string{"sdk"},
+		"LOGID": []string{strconv.FormatInt(s.messageIDs.Next(), 10)},
 	}
 	raw, err := s.transport.PostJSONWithHeaders(ctx, path, v, token, headers)
 	if err != nil {

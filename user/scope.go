@@ -31,6 +31,7 @@ type RuntimeOptions struct {
 	ConnectTimeout time.Duration
 	RequestTimeout time.Duration
 	HTTPClient     *http.Client
+	AccessChannel  string
 	Tokens         TokenProvider
 }
 
@@ -54,6 +55,7 @@ func NewRuntime(config Config, options RuntimeOptions) (Scope, userauthorization
 		ConnectTimeout: options.ConnectTimeout,
 		RequestTimeout: options.RequestTimeout,
 		HTTPClient:     options.HTTPClient,
+		AccessChannel:  options.AccessChannel,
 	}, options.Tokens)
 	convert := func(result core.UserRawResult, err error) (userauthorization.Result, error) {
 		if err != nil {

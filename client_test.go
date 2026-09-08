@@ -198,6 +198,7 @@ func TestConfigScopesObservabilityToRealtime(t *testing.T) {
 		"AppKey",
 		"AppSecret",
 		"BaseURL",
+		"AccessChannel",
 		"ConnectTimeout",
 		"RequestTimeout",
 		"TokenRefreshSkew",
@@ -213,6 +214,61 @@ func TestConfigScopesObservabilityToRealtime(t *testing.T) {
 		if got := typeOfConfig.Field(i).Name; got != want {
 			t.Fatalf("Config field %d = %s, want %s", i, got, want)
 		}
+	}
+}
+
+func TestAccessChannelAppliesToTokenAndMessageRoutes(t *testing.T) {
+	var mu sync.Mutex
+	var tokenChannel, messageChannel []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			mu.Lock()
+			tokenChannel = append(tokenChannel, r.Header.Get("X-OP-ACCESS-CHANNEL"))
+			mu.Unlock()
+			respondWithToken(w, 7200)
+		case "/api/v1/app/message/send":
+			mu.Lock()
+			messageChannel = append(messageChannel, r.Header.Get("X-OP-ACCESS-CHANNEL"))
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"errmsg":"ok","msgkey":123}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	run := func(accessChannel string) {
+		t.Helper()
+		client := newFixtureClient(t, server, time.Now, func(cfg *Config) {
+			cfg.AccessChannel = accessChannel
+		})
+		if _, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!"); err != nil {
+			t.Fatalf("SendToUser() error = %v", err)
+		}
+	}
+
+	// Default access channel is "sdk".
+	run("")
+	// Custom access channel is used verbatim on every request.
+	run("myapp")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tokenChannel) != 2 || len(messageChannel) != 2 {
+		t.Fatalf("captured token=%v message=%v", tokenChannel, messageChannel)
+	}
+	if tokenChannel[0] != "sdk" {
+		t.Errorf("token request X-OP-ACCESS-CHANNEL = %q, want sdk", tokenChannel[0])
+	}
+	if messageChannel[0] != "sdk" {
+		t.Errorf("message request X-OP-ACCESS-CHANNEL = %q, want sdk", messageChannel[0])
+	}
+	if tokenChannel[1] != "myapp" {
+		t.Errorf("custom token request X-OP-ACCESS-CHANNEL = %q, want myapp", tokenChannel[1])
+	}
+	if messageChannel[1] != "myapp" {
+		t.Errorf("custom message request X-OP-ACCESS-CHANNEL = %q, want myapp", messageChannel[1])
 	}
 }
 
@@ -292,8 +348,8 @@ func TestSendToUserExactAuthPayloadAndRawCopy(t *testing.T) {
 			if got := r.Header.Get("LOGID"); got != "" {
 				t.Errorf("L1 message LOGID = %q, want absent", got)
 			}
-			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "" {
-				t.Errorf("L1 message X-OP-ACCESS-CHANNEL = %q, want absent", got)
+			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "sdk" {
+				t.Errorf("L1 message X-OP-ACCESS-CHANNEL = %q, want sdk", got)
 			}
 			assertJSONEqual(t, readRequestBody(t, r), `{"touser":"zhangsan","msgtype":"text","text":{"content":"Hello!"}}`)
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"errmsg":"ok","msgkey":123,"invaliduser":"","future":{"kept":true}}}`)

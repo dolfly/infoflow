@@ -181,6 +181,61 @@ func TestMessageManagementRequestEnvelopesAndErrors(t *testing.T) {
 			t.Fatal("expected business error")
 		}
 	})
+	// The message-management routes use the standard nested B envelope
+	// ({code:"ok", data:{errcode:0}}). The flat A form ({errcode:0}) is also
+	// accepted for backwards compatibility. Verify both succeed and that nested
+	// business failures are surfaced.
+	t.Run("nested B envelope succeeds", func(t *testing.T) {
+		nestedTests := []struct {
+			name, path string
+			call       func(*botim.MessageService) error
+		}{
+			{"nested B revoke user", "/api/v1/app/message/revoke", func(s *botim.MessageService) error {
+				return s.RevokeUserMessage(context.Background(), botim.RevokeUserMessageRequest{MessageKey: "m", AgentID: 1})
+			}},
+			{"nested B revoke group", "/api/v1/robot/group/msgRecall", func(s *botim.MessageService) error {
+				return s.RevokeGroupMessage(context.Background(), botim.RevokeGroupMessageRequest{GroupID: 1, MessageID: 2, MessageSequenceID: 3})
+			}},
+			{"nested B pin", "/api/v1/robot/group/stickOnTop", func(s *botim.MessageService) error {
+				return s.SetGroupMessagePin(context.Background(), botim.PinGroupMessageRequest{GroupID: 1, MessageID: 2, Operation: 1})
+			}},
+			{"nested B send interaction", "/api/v1/robot/group/sendInteractionMsg", func(s *botim.MessageService) error {
+				return s.SendInteractionMessage(context.Background(), botim.InteractionMessageRequest{Header: botim.InteractionHeader{ToType: "group", ToID: 1}, Body: []botim.InteractionBody{{Type: "TEXT", Content: "ok"}}})
+			}},
+		}
+		for _, tt := range nestedTests {
+			t.Run(tt.name, func(t *testing.T) {
+				server := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != tt.path {
+						t.Fatalf("route = %s", r.URL.Path)
+					}
+					writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"errmsg":"ok"}}`)
+				})
+				defer server.Close()
+				if err := tt.call(&newFixtureClient(t, server, time.Now).Bot.IM.Message); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	})
+	t.Run("nested B business failure is returned", func(t *testing.T) {
+		server := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":40000,"errmsg":"rejected"}}`)
+		})
+		defer server.Close()
+		if err := newFixtureClient(t, server, time.Now).Bot.IM.Message.SetGroupMessagePin(context.Background(), botim.PinGroupMessageRequest{GroupID: 1, MessageID: 2, Operation: 1}); err == nil {
+			t.Fatal("expected business error")
+		}
+	})
+	t.Run("nested B data.code failure is returned", func(t *testing.T) {
+		server := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"code":410,"message":"rejected"}}`)
+		})
+		defer server.Close()
+		if err := newFixtureClient(t, server, time.Now).Bot.IM.Message.RevokeGroupMessage(context.Background(), botim.RevokeGroupMessageRequest{GroupID: 1, MessageID: 2, MessageSequenceID: 3}); err == nil {
+			t.Fatal("expected business error")
+		}
+	})
 }
 
 func TestVoiceInteractionAndStreamingProtocols(t *testing.T) {

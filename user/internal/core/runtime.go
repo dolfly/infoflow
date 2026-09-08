@@ -125,6 +125,7 @@ type RuntimeOptions struct {
 	ConnectTimeout time.Duration
 	RequestTimeout time.Duration
 	HTTPClient     *http.Client
+	AccessChannel  string
 }
 
 type TokenProvider interface {
@@ -141,7 +142,7 @@ type Runtime struct {
 func NewRuntime(cfg UserConfig, options RuntimeOptions, tokens TokenProvider) Runtime {
 	profile := func(base string) userProfile {
 		return userProfile{
-			client:  transport.New(base, options.ConnectTimeout, options.RequestTimeout, options.HTTPClient),
+			client:  transport.New(base, options.ConnectTimeout, options.RequestTimeout, options.HTTPClient, options.AccessChannel),
 			tokens:  tokens,
 			robot2c: strings.TrimSpace(cfg.Robot2CToken),
 			ugate:   strings.TrimSpace(cfg.UGateToken),

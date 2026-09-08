@@ -50,6 +50,12 @@ type AIGCRequest struct {
 	CID      string `json:"cid"`
 	AIGCType int    `json:"aigcType"`
 }
+// FetchAigcByEventIDRequest carries the eventId created by the same
+// application via createEvent with conference.autoAigc=1 enabled. It must not
+// be replaced with a meeting cid.
+type FetchAigcByEventIDRequest struct {
+	EventID string `json:"eventId"`
+}
 type Result struct {
 	CID string `json:"cid"`
 	raw json.RawMessage
@@ -107,7 +113,7 @@ func (s Service) post(ctx context.Context, route string, body any, empty bool) (
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := s.transport.PostJSONWithHeaders(ctx, route, body, token, http.Header{"Content-Type": {"application/json; charset=utf-8"}, "LOGID": {formatLogID(s.logIDs)}, "X-OP-ACCESS-CHANNEL": {"sdk"}})
+	raw, err := s.transport.PostJSONWithHeaders(ctx, route, body, token, http.Header{"Content-Type": {"application/json; charset=utf-8"}, "LOGID": {formatLogID(s.logIDs)}})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -187,6 +193,25 @@ func (s Service) FetchAIGC(ctx context.Context, r AIGCRequest) (AIGCResult, erro
 	var out AIGCResult
 	if err = json.Unmarshal(d, &out); err != nil {
 		return AIGCResult{}, sdkerrors.NewMalformed("AIGC result is invalid", raw, err)
+	}
+	out.raw = raw
+	return out, nil
+}
+// FetchAigcByEventId returns the meeting AIGC result for an eventId created by
+// the same application. It mirrors the Node qyOpenApi contract route
+// /workflow/api/calendar/qyOpenApi/v1/fetchAigcByEventId and shares the AIGC
+// result shape with FetchAIGC.
+func (s Service) FetchAigcByEventId(ctx context.Context, eventID string) (AIGCResult, error) {
+	if strings.TrimSpace(eventID) == "" {
+		return AIGCResult{}, sdkerrors.NewConfig("eventId", "is required")
+	}
+	d, raw, err := s.post(ctx, routePrefix+"/fetchAigcByEventId", FetchAigcByEventIDRequest{EventID: eventID}, false)
+	if err != nil {
+		return AIGCResult{}, err
+	}
+	var out AIGCResult
+	if err = json.Unmarshal(d, &out); err != nil {
+		return AIGCResult{}, sdkerrors.NewMalformed("AIGC by event ID result is invalid", raw, err)
 	}
 	out.raw = raw
 	return out, nil
