@@ -109,7 +109,7 @@ func newMessageOperationsTestService(t *testing.T, handler http.HandlerFunc) *Me
 	server := testkit.ExtendedServer(handler)
 	t.Cleanup(server.Close)
 	now := func() time.Time { return time.UnixMilli(1700000000000) }
-	client := transport.New(server.URL+"/api/v1", time.Second, time.Second, server.Client())
+	client := transport.New(server.URL+"/api/v1", time.Second, time.Second, server.Client(), "sdk")
 	tokens := auth.NewTokenManager(client, testkit.AppKey, testkit.Secret, 0, now)
 	returnService := NewMessageService(client, tokens, internalruntime.NewMessageIDGenerator(now))
 	return &returnService

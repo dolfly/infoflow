@@ -143,6 +143,10 @@ type environment struct {
 	safeCalendarUser            string
 	meetingInvitee              string
 	allowCalendarMutation       bool
+	botCalendarID               string
+	botMeetingInvitees          []string
+	botMeetingGroupID           int64
+	allowBotMutation            bool
 	summaryTimeout              time.Duration
 	meetingEndSignalFile        string
 	meetingEndSignaled          bool
@@ -521,6 +525,10 @@ func run(ctx context.Context, input io.Reader, output io.Writer, getenv func(str
 		"personal.calendar.event.create", "personal.calendar.event.get", "personal.calendar.event.update", "personal.calendar.free-busy", "personal.calendar.schedule.list", "personal.calendar.meeting-detail.get", "personal.calendar.event.delete.cleanup",
 		"personal.meeting.list", "personal.meeting.call", "personal.meeting.fetch-link", "personal.meeting.fetch-asr", "personal.meeting.fetch-aigc":
 		r = runUserUGateCalendarMeeting(ctx, client, env, c, now)
+	case "legacy.calendar.bot.readonly", "legacy.calendar.bot.mutation":
+		r = runBotCalendar(ctx, client, env, c, now, sleep)
+	case "legacy.meeting.bot.readonly", "legacy.meeting.bot.mutation":
+		r = runBotMeeting(ctx, client, env, c, now, sleep)
 	default:
 		// This is an implemented public surface but needs restore-safe callback
 		// inputs or a dedicated endpoint allocator facade not currently exposed.
@@ -1038,10 +1046,6 @@ func surfaceTerminalResult(c smokeCase, runID string) (result, bool) {
 		"im.bubble-workflow-card.render.group", "im.bubble-workflow-card.revoke-group.cleanup", "im.bubble-workflow-card.render.user", "im.bubble-workflow-card.revoke-user.cleanup",
 		"message.single.file.send", "robot.menu.get", "robot.menu.update.restore":
 		classification = "product_unsupported_surface_absent"
-	case "legacy.calendar.free_busy", "legacy.calendar.create_event", "legacy.calendar.get_event", "legacy.calendar.update_event", "legacy.calendar.delete_event.cleanup",
-		"legacy.meeting.call", "legacy.meeting.batch_invite", "legacy.meeting.fetch_asr", "legacy.meeting.fetch_aigc", "legacy.meeting.fetch_link", "legacy.meeting.join_group":
-		status = "blocked"
-		classification = "missing_public_sdk_surface"
 	default:
 		return result{}, false
 	}
@@ -1869,6 +1873,13 @@ func readEnvironment(getenv func(string) string) (environment, error) {
 		env.meetingInvitee = emailValue(getenv("INFOFLOW_TEST_MEMBER"))
 	}
 	env.allowCalendarMutation = strings.TrimSpace(getenv("INFOFLOW_ALLOW_PERSONAL_CALENDAR_MUTATION")) == "1"
+	env.botCalendarID = strings.TrimSpace(getenv("INFOFLOW_LEGACY_CALENDAR_ID"))
+	env.botMeetingInvitees = approvedSmokeInvitees(getenv("INFOFLOW_APPROVED_INVITE_TARGETS"))
+	env.botMeetingGroupID = positiveID(getenv("INFOFLOW_LEGACY_MEETING_GROUP_ID"))
+	if env.botMeetingGroupID == 0 {
+		env.botMeetingGroupID = env.groupID
+	}
+	env.allowBotMutation = strings.TrimSpace(getenv("INFOFLOW_ACCEPTANCE_ALLOW_DISPOSABLE_MUTATIONS")) == "1"
 	timeoutSeconds := strings.TrimSpace(getenv("INFOFLOW_SMOKE_SUMMARY_TIMEOUT_SECONDS"))
 	if timeoutSeconds == "" {
 		timeoutSeconds = strings.TrimSpace(getenv("INFOFLOW_SMOKE_SUMMARY_EVENT_TIMEOUT_SECONDS"))

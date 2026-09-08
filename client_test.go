@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 )
 
 const (
@@ -198,6 +200,7 @@ func TestConfigScopesObservabilityToRealtime(t *testing.T) {
 		"AppKey",
 		"AppSecret",
 		"BaseURL",
+		"AccessChannel",
 		"ConnectTimeout",
 		"RequestTimeout",
 		"TokenRefreshSkew",
@@ -213,6 +216,61 @@ func TestConfigScopesObservabilityToRealtime(t *testing.T) {
 		if got := typeOfConfig.Field(i).Name; got != want {
 			t.Fatalf("Config field %d = %s, want %s", i, got, want)
 		}
+	}
+}
+
+func TestAccessChannelAppliesToTokenAndMessageRoutes(t *testing.T) {
+	var mu sync.Mutex
+	var tokenChannel, messageChannel []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			mu.Lock()
+			tokenChannel = append(tokenChannel, r.Header.Get("X-OP-ACCESS-CHANNEL"))
+			mu.Unlock()
+			respondWithToken(w, 7200)
+		case "/api/v1/app/message/send":
+			mu.Lock()
+			messageChannel = append(messageChannel, r.Header.Get("X-OP-ACCESS-CHANNEL"))
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"errmsg":"ok","msgkey":123}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	run := func(accessChannel string) {
+		t.Helper()
+		client := newFixtureClient(t, server, time.Now, func(cfg *Config) {
+			cfg.AccessChannel = accessChannel
+		})
+		if _, err := client.Bot.IM.Message.SendToUser(context.Background(), "zhangsan", "Hello!"); err != nil {
+			t.Fatalf("SendToUser() error = %v", err)
+		}
+	}
+
+	// Default access channel is "sdk".
+	run("")
+	// Custom access channel is used verbatim on every request.
+	run("myapp")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tokenChannel) != 2 || len(messageChannel) != 2 {
+		t.Fatalf("captured token=%v message=%v", tokenChannel, messageChannel)
+	}
+	if tokenChannel[0] != "sdk" {
+		t.Errorf("token request X-OP-ACCESS-CHANNEL = %q, want sdk", tokenChannel[0])
+	}
+	if messageChannel[0] != "sdk" {
+		t.Errorf("message request X-OP-ACCESS-CHANNEL = %q, want sdk", messageChannel[0])
+	}
+	if tokenChannel[1] != "myapp" {
+		t.Errorf("custom token request X-OP-ACCESS-CHANNEL = %q, want myapp", tokenChannel[1])
+	}
+	if messageChannel[1] != "myapp" {
+		t.Errorf("custom message request X-OP-ACCESS-CHANNEL = %q, want myapp", messageChannel[1])
 	}
 }
 
@@ -292,8 +350,8 @@ func TestSendToUserExactAuthPayloadAndRawCopy(t *testing.T) {
 			if got := r.Header.Get("LOGID"); got != "" {
 				t.Errorf("L1 message LOGID = %q, want absent", got)
 			}
-			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "" {
-				t.Errorf("L1 message X-OP-ACCESS-CHANNEL = %q, want absent", got)
+			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "sdk" {
+				t.Errorf("L1 message X-OP-ACCESS-CHANNEL = %q, want sdk", got)
 			}
 			assertJSONEqual(t, readRequestBody(t, r), `{"touser":"zhangsan","msgtype":"text","text":{"content":"Hello!"}}`)
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"errmsg":"ok","msgkey":123,"invaliduser":"","future":{"kept":true}}}`)
@@ -846,5 +904,57 @@ func TestInjectedHTTPClientStillUsesRequestDeadline(t *testing.T) {
 	var target *HTTPError
 	if !errors.As(err, &target) || target.StatusCode != 0 {
 		t.Fatalf("error = %T %#v, want network *HTTPError", err, err)
+	}
+}
+
+func TestBotMessageSummaryWiringThroughClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/app_access_token":
+			respondWithToken(w, 7200)
+			return
+		case "/api/v1/im/messageSummaryTasks":
+			if r.Method == http.MethodGet {
+				if got := r.URL.Query().Get("taskId"); got != "3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63" {
+					t.Errorf("taskId query = %q", got)
+				}
+				writeJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"success","bizData":{"taskId":"3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63","status":"SUCCESS","result":{"summary":"summary text"},"error":null,"expireAt":1767312000000}}}`)
+				return
+			}
+			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"bizCode":200,"bizMsg":"accepted","bizData":{"taskId":"3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63","status":"PENDING","expireAt":1767312000000}}}`)
+			return
+		}
+		t.Errorf("unexpected path %s", r.URL.Path)
+	}))
+	defer server.Close()
+
+	client := newFixtureClient(t, server, time.Now)
+
+	created, err := client.Bot.MessageSummary.CreateTask(context.Background(), im.CreateMessageSummaryTaskRequest{
+		CorpID:     1,
+		AgentID:    6752,
+		AuthUser:   "zhangsan",
+		UgateToken: "ugate-secret-token",
+		Intent:     "重点总结风险和待办",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask() error = %v", err)
+	}
+	if created.TaskID != "3f2a6c1e-8b47-4d9a-9f0e-2c5d7a1b4e63" || created.Status != "PENDING" {
+		t.Fatalf("created = %#v", created)
+	}
+
+	fetched, err := client.Bot.MessageSummary.GetTask(context.Background(), im.GetMessageSummaryTaskRequest{
+		CorpID:     1,
+		AgentID:    6752,
+		AuthUser:   "zhangsan",
+		UgateToken: "ugate-secret-token",
+		TaskID:     created.TaskID,
+	})
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+	if fetched.Status != "SUCCESS" || fetched.Summary != "summary text" {
+		t.Fatalf("fetched = %#v", fetched)
 	}
 }

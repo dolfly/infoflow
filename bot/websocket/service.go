@@ -116,9 +116,8 @@ func (registrar websocketModeRegistrar) RegisterWebSocket(ctx context.Context, c
 		websocketRegistrationRequest{EnableWebSocket: 1, ReceiveState: 1, Token: callbackToken},
 		token,
 		http.Header{
-			"Content-Type":        []string{"application/json; charset=utf-8"},
-			"LOGID":               []string{logID},
-			"X-OP-ACCESS-CHANNEL": []string{"sdk"},
+			"Content-Type": []string{"application/json; charset=utf-8"},
+			"LOGID":        []string{logID},
 		},
 	)
 	if err != nil {

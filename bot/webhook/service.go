@@ -87,9 +87,8 @@ func (s Service) Register(ctx context.Context, registration Registration) (Regis
 		},
 		token,
 		http.Header{
-			"Content-Type":        []string{"application/json; charset=utf-8"},
-			"LOGID":               []string{logID},
-			"X-OP-ACCESS-CHANNEL": []string{"sdk"},
+			"Content-Type": []string{"application/json; charset=utf-8"},
+			"LOGID":        []string{logID},
 		},
 	)
 	if err != nil {

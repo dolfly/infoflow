@@ -18,9 +18,13 @@ type Client struct {
 	baseURL        string
 	requestTimeout time.Duration
 	httpClient     *http.Client
+	accessChannel  string
 }
 
-func New(baseURL string, connectTimeout, requestTimeout time.Duration, injected *http.Client) *Client {
+// New creates an HTTP transport client. accessChannel is the value sent in the
+// X-OP-ACCESS-CHANNEL header on every request (including the app token
+// request); an empty value disables the header.
+func New(baseURL string, connectTimeout, requestTimeout time.Duration, injected *http.Client, accessChannel string) *Client {
 	httpClient := injected
 	if httpClient == nil {
 		baseTransport, ok := http.DefaultTransport.(*http.Transport)
@@ -48,6 +52,7 @@ func New(baseURL string, connectTimeout, requestTimeout time.Duration, injected 
 		baseURL:        strings.TrimRight(baseURL, "/"),
 		requestTimeout: requestTimeout,
 		httpClient:     httpClient,
+		accessChannel:  accessChannel,
 	}
 }
 
@@ -59,6 +64,10 @@ func (c *Client) PostJSON(ctx context.Context, route string, payload any, token 
 
 // PutJSON performs one authenticated JSON PUT without retries.
 func (c *Client) PutJSON(ctx context.Context, route string, payload any, token string) ([]byte, error) {
+	return c.PutJSONWithHeaders(ctx, route, payload, token, nil)
+}
+
+func (c *Client) PutJSONWithHeaders(ctx context.Context, route string, payload any, token string, headers http.Header) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, sdkerrors.NewConfig("request", "could not encode JSON")
@@ -70,6 +79,35 @@ func (c *Client) PutJSON(ctx context.Context, route string, payload any, token s
 		return nil, sdkerrors.NewHTTP(0, nil, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for key, values := range headers {
+		req.Header.Del(key)
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer-"+token)
+	}
+	return c.do(req)
+}
+
+func (c *Client) DeleteWithHeaders(ctx context.Context, route string, query url.Values, token string, headers http.Header) ([]byte, error) {
+	requestContext, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	u := c.baseURL + "/" + strings.TrimLeft(route, "/")
+	if encoded := query.Encode(); encoded != "" {
+		u += "?" + encoded
+	}
+	req, err := http.NewRequestWithContext(requestContext, http.MethodDelete, u, nil)
+	if err != nil {
+		return nil, sdkerrors.NewHTTP(0, nil, err)
+	}
+	for key, values := range headers {
+		req.Header.Del(key)
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer-"+token)
 	}
@@ -125,6 +163,7 @@ func (c *Client) PostForm(ctx context.Context, route string, form url.Values, to
 }
 
 func (c *Client) do(request *http.Request) ([]byte, error) {
+	c.applyCommonHeaders(request)
 	response, err := c.httpClient.Do(request)
 	if err != nil {
 		return nil, sdkerrors.NewHTTP(0, nil, err)
@@ -200,6 +239,7 @@ func (c *Client) postJSONWithHeaders(
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer-"+token)
 	}
+	c.applyCommonHeaders(request)
 
 	httpClient := c.httpClient
 	if !followRedirects {
@@ -222,4 +262,13 @@ func (c *Client) postJSONWithHeaders(
 		return nil, sdkerrors.NewHTTP(response.StatusCode, responseBody, nil)
 	}
 	return append([]byte(nil), responseBody...), nil
+}
+
+// applyCommonHeaders stamps SDK-wide headers onto a request. Currently this is
+// the X-OP-ACCESS-CHANNEL access channel marker; it is applied to every
+// request (including the app token request) regardless of route.
+func (c *Client) applyCommonHeaders(request *http.Request) {
+	if c.accessChannel != "" {
+		request.Header.Set("X-OP-ACCESS-CHANNEL", c.accessChannel)
+	}
 }

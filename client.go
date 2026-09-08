@@ -4,8 +4,10 @@ import (
 	"time"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot"
+	botcalendar "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/calendar"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
+	botmeeting "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/meeting"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
@@ -48,6 +50,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 		normalized.connectTimeout,
 		normalized.requestTimeout,
 		normalized.httpClient,
+		normalized.accessChannel,
 	)
 	tokens := auth.NewTokenManager(
 		transportClient,
@@ -59,7 +62,16 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	message := im.NewMessageService(transportClient, tokens, internalruntime.NewMessageIDGenerator(now))
 	group := im.NewGroupService(transportClient, tokens)
 	logIDs := internalruntime.NewMessageIDGenerator(now)
+	summary := im.NewMessageSummaryService(transportClient, tokens, logIDs, now)
 	robotService := robot.NewService(transportClient, tokens, logIDs)
+	applicationBase := normalized.baseURL
+	if !normalized.baseURLExplicit {
+		applicationBase = DefaultQyOpenAPIBaseURL
+	}
+	applicationTransport := transport.New(applicationBase, normalized.connectTimeout, normalized.requestTimeout, normalized.httpClient, normalized.accessChannel)
+	applicationTokens := auth.NewTokenManager(applicationTransport, normalized.appKey, normalized.appSecret, normalized.tokenRefreshSkew, now)
+	calendarService := botcalendar.NewService(applicationTransport, applicationTokens, internalruntime.NewMessageIDGenerator(now))
+	meetingService := botmeeting.NewService(applicationTransport, applicationTokens, internalruntime.NewMessageIDGenerator(now))
 	dispatcher := events.NewDispatcher(events.Options{
 		Observer: normalized.realtime.resolvedObserver(),
 		OnError:  normalized.realtime.OnError,
@@ -70,11 +82,11 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	websocketService := websocket.NewService(dispatcher, transportClient, tokens, logIDs, observer, normalized.realtime.OnError, normalized.appKey, normalized.appSecret, normalized.httpClient)
 	userScope, authorization := user.NewRuntime(normalized.user, user.RuntimeOptions{
 		ConnectTimeout: normalized.connectTimeout, RequestTimeout: normalized.requestTimeout,
-		HTTPClient: normalized.httpClient, Tokens: tokens,
+		HTTPClient: normalized.httpClient, AccessChannel: normalized.accessChannel, Tokens: tokens,
 	})
 	return &Client{
 		Bot: bot.Scope{
-			IM: im.Service{Message: message, Group: group, Menu: robot.NewMenuService(transportClient, tokens)}, Robot: robotService,
+			Calendar: calendarService, IM: im.Service{Message: message, Group: group, Menu: robot.NewMenuService(transportClient, tokens)}, Meeting: meetingService, MessageSummary: summary, Robot: robotService,
 			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
 		User:              userScope,

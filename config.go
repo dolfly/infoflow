@@ -12,6 +12,7 @@ import (
 )
 
 const DefaultBaseURL = "https://api.im.baidu.com/api/v1"
+const DefaultQyOpenAPIBaseURL = "https://open-ruliu.baidu-int.com/open-plat/api/v1"
 
 const (
 	defaultConnectTimeout   = 10 * time.Second
@@ -26,9 +27,13 @@ const (
 // owns that client's connection, proxy, and TLS policy; RequestTimeout still
 // applies as an SDK request deadline.
 type Config struct {
-	AppKey           string
-	AppSecret        string
-	BaseURL          string
+	AppKey    string
+	AppSecret string
+	BaseURL   string
+	// AccessChannel is the value sent in the X-OP-ACCESS-CHANNEL header on
+	// every HTTP request (including the app token request). When blank it
+	// defaults to "sdk".
+	AccessChannel    string
 	ConnectTimeout   time.Duration
 	RequestTimeout   time.Duration
 	TokenRefreshSkew time.Duration
@@ -77,6 +82,8 @@ type runtimeConfig struct {
 	appKey           string
 	appSecret        string
 	baseURL          string
+	baseURLExplicit  bool
+	accessChannel    string
 	connectTimeout   time.Duration
 	requestTimeout   time.Duration
 	tokenRefreshSkew time.Duration
@@ -102,6 +109,7 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 		return runtimeConfig{}, sdkerrors.NewConfig("TokenRefreshSkew", "must not be negative")
 	}
 
+	baseURLExplicit := strings.TrimSpace(cfg.BaseURL) != ""
 	baseURL := cfg.BaseURL
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
@@ -126,11 +134,17 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 	if refreshSkew == 0 {
 		refreshSkew = defaultTokenRefreshSkew
 	}
+	accessChannel := strings.TrimSpace(cfg.AccessChannel)
+	if accessChannel == "" {
+		accessChannel = "sdk"
+	}
 
 	return runtimeConfig{
 		appKey:           cfg.AppKey,
 		appSecret:        cfg.AppSecret,
 		baseURL:          strings.TrimRight(baseURL, "/"),
+		baseURLExplicit:  baseURLExplicit,
+		accessChannel:    accessChannel,
 		connectTimeout:   connectTimeout,
 		requestTimeout:   requestTimeout,
 		tokenRefreshSkew: refreshSkew,

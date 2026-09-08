@@ -210,6 +210,55 @@ result, err := client.Bot.IM.Group.GetInfo(ctx, im.GroupIDRequest{GroupID: 1001}
 if err == nil { fmt.Println(string(result.RawJSON())) }
 ```
 
+## Bot 消息总结（通用异步任务）
+
+入口为 `client.Bot.MessageSummary`。通用消息总结以异步任务模型工作：`CreateTask`
+提交任务并返回 `taskId`（受理成功 `status=PENDING`），用返回的 `taskId` 轮询 `GetTask`
+直到终态（`SUCCESS` / `PARTIAL_SUCCESS` / `FAILED`）。
+
+| 方法 | 签名 | 请求路径 | 说明 |
+|-|-|-|-|
+| `CreateTask` | `CreateTask(ctx context.Context, r im.CreateMessageSummaryTaskRequest) (im.CreateMessageSummaryTaskResult, error)` | `POST /im/messageSummaryTasks` | 提交异步总结任务 |
+| `GetTask` | `GetTask(ctx context.Context, r im.GetMessageSummaryTaskRequest) (im.GetMessageSummaryTaskResult, error)` | `GET /im/messageSummaryTasks?taskId=...` | 按 taskId 轮询任务 |
+
+`CreateMessageSummaryTaskRequest` 字段：
+
+| 字段 | 含义 | 必填/约束 |
+|-|-|-|
+| `UgateToken` | `Ugate-Token` | **必填**用户身份载体（POST 与 GET 均需，真实服务实测缺失返回 50013/52002）；禁止落日志 |
+| `CorpID` | `X-OP-CORP-ID` | 可选/Deprecated；仅显式提供时发送，服务端不校验，取值 1 或 >= 2100000000 |
+| `AgentID` | `X-OP-AGENT-ID` | 可选/Deprecated；仅显式提供时发送，服务端不校验，>= 1 |
+| `AuthUser` | `X-OP-AUTH-USER` | 可选/Deprecated；仅显式提供时发送，服务端不校验，被总结用户 uuapId |
+| `Intent` | 用户意图 | 必填，非空白，<= 500 字符 |
+| `StartTime` / `EndTime` | 时间范围（Unix **秒**） | 可选；同时提供时需 `StartTime < EndTime` |
+| `Keyword` | 搜索关键词 | 可选，<= 20 字符 |
+| `GroupIDs` | 群 ID 列表 | 可选，<= 100 项 |
+| `DoubleChatUserIDs` | 单聊对象列表 | 可选，<= 100 项，不能含当前用户 |
+| `SpeakerUserID` | 只总结该发言人 | 可选，<= 128 字符 |
+
+`CreateMessageSummaryTaskResult`：受理成功返回 `TaskID`、`Status=PENDING`、`ExpireAt`（毫秒）。
+bizCode `730004`（受理状态未知）时 `AcceptanceUnknown=true`，仅返回 `TaskID`，应调用
+`GetTask` 确认任务是否已创建，不要重复提交。其余非 200 业务码为 `BusinessError`。
+
+`GetMessageSummaryTaskRequest` 包含 `UgateToken`（必填）与 `TaskID`（合法 UUID）；
+`CorpID`、`AgentID`、`AuthUser` 为可选/Deprecated 遗留身份字段，仅显式提供时发送
+`X-OP-*` 头（默认不发送，服务端不校验）。
+`GetMessageSummaryTaskResult` 返回 `TaskID`、`Status`、`Summary`（SUCCESS/PARTIAL_SUCCESS）、
+`ErrorMsg`（FAILED）与 `ExpireAt`。任务自身 `FAILED` 时 `bizCode` 仍为 200，需读 `Status`；
+查询类业务错误（如 `730001`/`730002`）为 `BusinessError`。结果与错误的 `RawJSON()` 返回防御性拷贝。
+
+```go
+created, err := client.Bot.MessageSummary.CreateTask(ctx, im.CreateMessageSummaryTaskRequest{
+	UgateToken: ugateToken, Intent: "重点总结风险和待办",
+})
+taskID := created.TaskID
+
+task, err := client.Bot.MessageSummary.GetTask(ctx, im.GetMessageSummaryTaskRequest{
+	UgateToken: ugateToken, TaskID: taskID,
+})
+fmt.Println(task.Status, task.Summary, task.ErrorMsg)
+```
+
 ## Bot Robot：资料、菜单、快捷指令、回调
 
 ### 机器人资料与快捷指令
@@ -251,6 +300,29 @@ result, err := client.Bot.IM.Menu.Update(ctx, []robot.MenuItem{{Name: "帮助", 
 ```go
 r, err := client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{EnableWebSocket: 1})
 ```
+
+## Bot Calendar / Meeting：机器人会议日程
+
+机器人身份入口为 `client.Bot.Calendar` 和 `client.Bot.Meeting`，使用应用 token 和 qyOpenAPI base URL。显式设置 `Config.BaseURL` 时，SDK 使用该地址，便于离线测试和网关切换。
+
+### Bot Calendar
+
+- `CreateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`POST /workflow/api/calendar/qyOpenApi/v1/createEvent`，从响应得到 `EventID`。
+- `UpdateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`PUT .../updateEvent`，`CalendarID` 和 `EventID` 作为 query 标识。
+- `DeleteEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`DELETE .../deleteEvent`，用于清理本次 smoke 创建的日程。
+- `GetEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`GET .../getEvent`。
+- `GetFreeBusy(ctx, calendar.FreeBusyRequest) (calendar.FreeBusyResult, error)`：`POST .../freeBusy`。
+
+### Bot Meeting
+
+- `CallMeeting(ctx, meeting.CallRequest) (meeting.Result, error)`：`POST .../callmeeting`，从响应得到后续接口所需的 `CID`。
+- `BatchInvite(ctx, meeting.BatchInviteRequest) (meeting.BatchInviteResult, error)`：`POST .../batchInvite`。
+- `JoinGroup(ctx, meeting.JoinGroupRequest) (meeting.JoinGroupResult, error)`：`POST .../joingroup`。
+- `FetchASR(ctx, meeting.CIDRequest) (meeting.ASRResult, error)`：`POST .../fetchasr`。
+- `FetchAIGC(ctx, meeting.AIGCRequest) (meeting.AIGCResult, error)`：`POST .../fetchAigc`。
+- `FetchLinkInfo(ctx, meeting.CIDRequest) (meeting.LinkInfoResult, error)`：`POST .../fetchLinkInfo`。
+
+真实 smoke 的会议顺序是 `CallMeeting -> BatchInvite -> FetchASR/FetchAIGC/FetchLinkInfo -> JoinGroup`，CID 只从机器人创建会议的响应中传递，不接受外部任意 CID。会议不设置结束/解散操作，按平台自动结束策略记录 `automatic_end_expected`；日程 mutation 走 `Create -> Get -> Update -> FreeBusy -> Delete`，删除失败必须阻塞后续批次。
 
 ## Bot Events：事件分发
 

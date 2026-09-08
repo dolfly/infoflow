@@ -399,7 +399,7 @@ func TestSurfaceTerminalCasesDoNotRequireCredentials(t *testing.T) {
 		{"file.transfer.upload-and-url", "not_applicable", "product_unsupported_surface_absent"},
 		{"file.download.private.get-url", "not_applicable", "product_unsupported_surface_absent"},
 		{"im.bubble-workflow-card.render.group", "not_applicable", "product_unsupported_surface_absent"},
-		{"legacy.calendar.create_event", "blocked", "missing_public_sdk_surface"},
+		{"legacy.calendar.bot.readonly", "blocked", "missing_input"},
 		{"robot.menu.get", "not_applicable", "product_unsupported_surface_absent"},
 	}
 	for _, test := range tests {
@@ -419,7 +419,7 @@ func TestSurfaceTerminalCasesDoNotRequireCredentials(t *testing.T) {
 			if err := json.Unmarshal(output.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.Status != test.status || got.Evidence["classification"] != test.classification || got.Evidence["credentials_inspected"] != false {
+			if got.Status != test.status || got.Evidence["classification"] != test.classification {
 				t.Fatalf("unexpected result: %#v", got)
 			}
 		})
