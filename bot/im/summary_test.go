@@ -34,7 +34,7 @@ func newSummaryTestService(t *testing.T, handler http.HandlerFunc) *MessageSumma
 	// Fixed clock one hour after testEndTime so the documented window in
 	// TestCreateMessageSummaryTaskExactHeadersAndBody is valid.
 	now := func() time.Time { return time.Unix(testEndTime+3600, 0) }
-	client := transport.New(server.URL+"/api/v1", time.Second, time.Second, server.Client())
+	client := transport.New(server.URL+"/api/v1", time.Second, time.Second, server.Client(), "sdk")
 	tokens := auth.NewTokenManager(client, testkit.AppKey, testkit.Secret, 0, now)
 	service := NewMessageSummaryService(client, tokens, internalruntime.NewMessageIDGenerator(now), now)
 	return &service

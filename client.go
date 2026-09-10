@@ -61,6 +61,8 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	)
 	message := im.NewMessageService(transportClient, tokens, internalruntime.NewMessageIDGenerator(now))
 	group := im.NewGroupService(transportClient, tokens)
+	bosTransport := transport.New(im.BOSGatewayBaseURL, normalized.connectTimeout, normalized.requestTimeout, normalized.httpClient, normalized.accessChannel)
+	file := im.NewFileService(transportClient, bosTransport, tokens)
 	logIDs := internalruntime.NewMessageIDGenerator(now)
 	summary := im.NewMessageSummaryService(transportClient, tokens, logIDs, now)
 	robotService := robot.NewService(transportClient, tokens, logIDs)
@@ -86,7 +88,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	})
 	return &Client{
 		Bot: bot.Scope{
-			Calendar: calendarService, IM: im.Service{Message: message, Group: group, Menu: robot.NewMenuService(transportClient, tokens)}, Meeting: meetingService, MessageSummary: summary, Robot: robotService,
+			Calendar: calendarService, IM: im.Service{Message: message, Group: group, File: file, Menu: robot.NewMenuService(transportClient, tokens)}, Meeting: meetingService, MessageSummary: summary, Robot: robotService,
 			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
 		User:              userScope,

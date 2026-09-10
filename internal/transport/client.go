@@ -162,6 +162,67 @@ func (c *Client) PostForm(ctx context.Context, route string, form url.Values, to
 	return c.do(req)
 }
 
+// PostMultipart posts a pre-encoded multipart body with the exact
+// Content-Type header produced by the caller's multipart writer. It is used by
+// the BOS file upload route where the SDK must control the boundary.
+func (c *Client) PostMultipart(ctx context.Context, route string, contentType string, body []byte, token string) ([]byte, error) {
+	requestContext, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestContext, http.MethodPost, c.baseURL+"/"+strings.TrimLeft(route, "/"), bytes.NewReader(body))
+	if err != nil {
+		return nil, sdkerrors.NewHTTP(0, nil, err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer-"+token)
+	}
+	return c.do(req)
+}
+
+// GetAbsoluteURLWithIdentity performs an authenticated byte fetch from an
+// absolute URL outside the SDK base host. The identity header carries the app
+// access token for the presigned file download link. It follows redirects and
+// returns the response bytes, headers, and status. When maxBytes is positive,
+// the response body is capped and an error is returned if the download
+// exceeds the limit.
+func (c *Client) GetAbsoluteURLWithIdentity(ctx context.Context, target string, identity string, maxBytes int64) ([]byte, http.Header, error) {
+	requestContext, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestContext, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, nil, sdkerrors.NewHTTP(0, nil, err)
+	}
+	if identity != "" {
+		req.Header.Set("x-openapi-gateway-identity", identity)
+	}
+	response, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, nil, sdkerrors.NewHTTP(0, nil, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.Copy(io.Discard, response.Body)
+		return nil, response.Header.Clone(), sdkerrors.NewHTTP(response.StatusCode, nil, nil)
+	}
+	var body []byte
+	if maxBytes > 0 {
+		limited := io.LimitReader(response.Body, maxBytes+1)
+		body, err = io.ReadAll(limited)
+		if err != nil {
+			return nil, response.Header.Clone(), sdkerrors.NewHTTP(response.StatusCode, nil, err)
+		}
+		if int64(len(body)) > maxBytes {
+			return nil, response.Header.Clone(), sdkerrors.NewConfig("file download", "file exceeds maxBytes")
+		}
+	} else {
+		body, err = io.ReadAll(response.Body)
+		if err != nil {
+			return nil, response.Header.Clone(), sdkerrors.NewHTTP(response.StatusCode, nil, err)
+		}
+	}
+	return append([]byte(nil), body...), response.Header.Clone(), nil
+}
+
 func (c *Client) do(request *http.Request) ([]byte, error) {
 	c.applyCommonHeaders(request)
 	response, err := c.httpClient.Do(request)
