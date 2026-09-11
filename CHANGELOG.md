@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Add three additive Bot IM capability families under `client.Bot.IM`,
+  matching the Node/Python public surface without changing existing behavior:
+  - `File` (`client.Bot.IM.File`): BOS multipart `Upload`
+    (`POST /im/bos/upload` on the fixed
+    `https://infoflow-open-gateway.baidu.com` gateway), temporary presigned
+    `GetURL` (`GET /im/bos/getUrl`), chat-file download URLs
+    (`GetDownloadURLPrivate` /
+    `GetDownloadURLGroup` on
+    `/open-file-service/file/get/download/url/*byFid`), and authenticated byte
+    `Download` using the `x-openapi-gateway-identity` app-token header.
+    Upload-then-getUrl recovery and sensitive URL redaction match Node
+    `FileApi`.
+  - `StreamingCardSession`
+    (`client.Bot.IM.Message.NewStreamingCardSession`): a lifecycle wrapper over
+    the raw streaming-card create/update-user/update-group routes with
+    `Start` / `AppendText` / `AppendReasoning` / `NotifyToolStart` /
+    `NotifyToolResult` / `Complete` / `Fail`, including the independent
+    failure path that pushes an error state to the card.
+  - `RenderBubbleWorkflowCard`
+    (`client.Bot.IM.Message.RenderBubbleWorkflowCard` posting to
+    `/robot/card/bubble-workflow-card/render` with the B-bubble envelope and
+    `general_form` layout constraints) and the typed
+    `client.Bot.Events.OnInteractionSubmit` /
+    `events.NormalizeInteractionSubmitEvent` interaction-submit event.
+
 - Add `client.Bot.MessageSummary` async generic message summary tasks:
   `CreateTask` (`POST /im/messageSummaryTasks`) and `GetTask`
   (`GET /im/messageSummaryTasks?taskId=...`) with the documented `Bearer-`

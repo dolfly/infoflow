@@ -4,7 +4,12 @@ An idiomatic Go client for InfoFlow APIs. The current local-only build supports
 app-token authentication, text messages to users and groups, and the additive
 T4 realtime runtime: a shared event dispatcher, framework-neutral Webhook
 receive/registration, and reconnecting WebSocket sessions. Bot async generic
-message summary tasks are available through `client.Bot.MessageSummary`.
+message summary tasks are available through `client.Bot.MessageSummary`. Bot IM
+additionally provides file upload / temporary URL / chat-file download through
+`client.Bot.IM.File`, streaming-card sessions through
+`client.Bot.IM.Message.NewStreamingCardSession`, and bubble workflow cards plus
+the typed interaction-submit event through
+`client.Bot.IM.Message.RenderBubbleWorkflowCard` / `client.Bot.Events.OnInteractionSubmit`.
 
 The module is not published and this repository intentionally has no remote.
 For local development, add this checkout to a `go.work` workspace. The future
@@ -326,8 +331,21 @@ The L1 message surface remains the owner-approved `narrower_surface` relative
 to the Node reference's full T2 send helpers. It accepts one string user
 identifier and text payloads while retaining local validation, generated group
 client message IDs, typed results, and defensive raw retention. Recipient
-collection normalization, rich text, Markdown, images, files, replies,
-AT/CMD variants, calendar, and meeting APIs remain deferred.
+collection normalization, rich text, Markdown, images, replies, AT/CMD variants,
+calendar, and meeting APIs remain deferred.
+
+File capabilities are no longer deferred. `client.Bot.IM.File` supports in-memory
+multipart BOS `Upload` (fixed `https://infoflow-open-gateway.baidu.com` gateway),
+temporary presigned `GetURL` (`GET /im/bos/getUrl`), chat-file download URLs
+(`GetDownloadURLPrivate` / `GetDownloadURLGroup` on
+`/open-file-service/file/get/download/url/*byFid`), and authenticated byte
+`Download` using the `x-openapi-gateway-identity` app-token header. The
+`StreamingCardSession` wrapper
+(`client.Bot.IM.Message.NewStreamingCardSession`) adds create → append →
+complete/fail lifecycle semantics over the raw streaming-card routes, and
+`client.Bot.IM.Message.RenderBubbleWorkflowCard` renders bubble workflow cards
+(`POST /robot/card/bubble-workflow-card/render`, B-bubble envelope) with the
+typed `client.Bot.Events.OnInteractionSubmit` interaction-submit event.
 
 T4 is additive and transport-neutral. It intentionally does not include an
 HTTP framework adapter, generic arbitrary-route client, built-in logger, or

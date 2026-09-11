@@ -180,6 +180,137 @@ fmt.Println(r.Content, err)
 raw, err := client.Bot.IM.Message.CreateStreamingCard(ctx, json.RawMessage(`{"content":"开始"}`))
 ```
 
+### StreamingCardSession（推荐生命周期封装）
+
+入口为 `client.Bot.IM.Message.NewStreamingCardSession`。它封装上面三个 raw 方法，
+提供创建 → 追加 → 完成/失败的完整生命周期，并内置独立的失败路径（CARD-005 语义）：
+调用 `Fail` 会把错误状态推到卡片（`status_info` 为错误信息、`think_status_color` 为
+`#D03050`、`think_status_text` 为「生成失败」、`dc_print_end=1`），调用方可以回退到
+普通消息。需要手工管理 `modifyToken` / 群聊 `version` 时仍可使用上面的 raw 方法。
+
+- 签名：`NewStreamingCardSession(options im.StreamingCardSessionOptions) (*im.StreamingCardSession, error)`，不联网。
+- `im.StreamingCardTarget`：`{Type im.StreamingCardTargetType, ID string}`；`Type` 为
+  `im.StreamingCardTargetUser`（私聊，ID 为用户登录名）或 `im.StreamingCardTargetGroup`
+  （群聊，ID 为群 ID）。
+- 选项：`UserIDs []string`（私聊更新目标，默认 `[Target.ID]`）；`NotifyList []map[string]any`
+  （群通知列表，默认 `[{"to_type":2,"to_ids":[Target.ID]}]`）；`AnswerFormat`
+  （`markdown` 默认 / `text`，分别写 `ai_markdown` / `ai_text` 字段）；`InitialText string`
+  （初始回答文本）。
+
+生命周期方法（追加/完成/失败都要求先调用 `Start`；`Complete`/`Fail` 之后会话关闭）：
+
+| 方法 | 签名 | 说明 |
+|-|-|-|
+| `Start` | `Start(ctx context.Context) error` | 发送初始占位卡 `POST /msg/sender/interactivity_msg` 并解析 `modify_token`（私聊 `data.modify_token`、群聊 `data.receivers[0].modify_token`） |
+| `AppendText` | `AppendText(ctx context.Context, delta string) error` | 追加主回答文本并立即 flush |
+| `AppendReasoning` | `AppendReasoning(ctx context.Context, delta string) error` | 追加推理/思考文本并立即 flush |
+| `NotifyToolStart` | `NotifyToolStart(ctx context.Context, name, phase string) error` | 在思考区写入工具调用标记 |
+| `NotifyToolResult` | `NotifyToolResult(ctx context.Context, text string) error` | 在思考区写入工具结果 |
+| `Complete` | `Complete(ctx context.Context, doneLabel string) error` | 完成态 flush（默认文案「思考完成」）并关闭会话 |
+| `Fail` | `Fail(ctx context.Context, message string) error` | 失败态 flush（独立失败路径）并关闭会话 |
+| `State` | `State() im.StreamingCardSessionState` | 只读快照（target/modifyToken/version/done/failed/answerText/reasoningText 等） |
+
+flush 请求对齐 Node/Python：回答区写 `ai_markdown`（或 `ai_text`）、思考区写
+`thinking_aio`、状态区写 `status_info` / `think_status_text`，`dc_print_end` 为 `0`
+（流式）或 `1`（完成/失败）。回答文本最多 6000 字符、思考文本最多 10000 字符，超长
+从尾部截断。私聊更新走 `POST /msg/modifier/interactivity_personal_msg_content`；群聊
+更新走 `POST /msg/modifier/dynamic_content` 且每次递增 `version`（初始 111）。
+非法 target / answer format、未 Start 就追加、Start 两次、或会话已关闭后调用为
+`ConfigError`；平台非成功为 `BusinessError`。
+
+```go
+session, err := client.Bot.IM.Message.NewStreamingCardSession(im.StreamingCardSessionOptions{
+	Target: im.StreamingCardTarget{Type: im.StreamingCardTargetUser, ID: "zhangsan"},
+})
+if err != nil { log.Fatal(err) }
+if err := session.Start(ctx); err != nil { log.Fatal(err) }
+session.AppendText(ctx, "Hello ")
+session.AppendText(ctx, "World!")
+if err := session.Complete(ctx, "分析完成"); err != nil { log.Fatal(err) }
+```
+
+### RenderBubbleWorkflowCard（气泡工作流卡）
+
+入口为 `client.Bot.IM.Message.RenderBubbleWorkflowCard`。通过 xplatform 中转服务发送
+「外层气泡卡 + 内嵌工作卡」到 `POST /robot/card/bubble-workflow-card/render`，响应为
+B-bubble envelope（`data.errcode`/`data.errmsg` + `data.data`）。与流式交互卡协议
+互不兼容。
+
+- 签名：`RenderBubbleWorkflowCard(ctx context.Context, options im.BubbleWorkflowCardRenderOptions) (im.BubbleWorkflowCardRenderResult, error)`。
+- 布局约束（SDK 本地校验）：`card.components` 最多 8 个、`card.buttons` 最多 6 个、
+  `componentId` 必须唯一；组件类型为 `text` / `input` / `single-select` / `multi-select` /
+  `dropdown-single` / `dropdown-multi`；`text` 组件必填 `text`；选择类组件必填非空
+  `options`。
+- 请求：`card_id`、`card_type=general_form`、`caller.caller_name`（提交事件回显）、
+  `receiver{type: group|user, id}`、`card{title?, components?, buttons?}`；可选
+  `card_instance_id`、`question`、`refresh_default_intermediate_state`。
+- 返回：`BubbleWorkflowCardRenderResult{OK, Created, Caller, Receiver,
+  CardInfo{CardID,CardType,Revision}, Recognized, Updated}`；结果未确认
+  `ok/recognized/updated` 或缺少 `created` 时为 `MalformedResponseError`，
+  `data.errcode` 非 0 为 `BusinessError`。
+
+```go
+result, err := client.Bot.IM.Message.RenderBubbleWorkflowCard(ctx, im.BubbleWorkflowCardRenderOptions{
+	CardID: "approval-42",
+	Caller: im.BubbleWorkflowCardCaller{CallerName: "workflow-bot", RequestID: "req-1"},
+	Receiver: im.BubbleWorkflowCardReceiver{Type: im.BubbleWorkflowCardReceiverGroup, ID: "12345"},
+	Card: im.BubbleWorkflowCardDefinition{
+		Title: "请确认审批",
+		Components: []im.BubbleWorkflowCardComponent{{ComponentID: "reason", Type: im.BubbleWorkflowCardComponentInput, PlaceholderText: "请输入审批意见"}},
+		Buttons: []im.BubbleWorkflowCardButton{{EventKey: "approve", Text: "同意"}},
+	},
+})
+```
+
+对应的用户提交事件见 `client.Bot.Events.OnInteractionSubmit`。
+
+## Bot IM：文件（File API）
+
+入口为 `client.Bot.IM.File`，负责把内存中的二进制文件上传到 BOS、为已上传的 object
+key 获取/刷新临时 URL、把聊天文件消息中的 `fid` / `fileId` 换成临时下载 URL，并用当前
+app access token 拉取文件字节。上传与 getUrl 固定走 BOS 网关
+`https://infoflow-open-gateway.baidu.com`；聊天文件下载 URL 走开放平台
+`/open-file-service/...`。
+
+| 方法 | 签名 | 请求路径 |
+|-|-|-|
+| `Upload` | `Upload(ctx context.Context, options im.UploadFileOptions) (im.UploadFileResult, error)` | `POST https://infoflow-open-gateway.baidu.com/im/bos/upload`（multipart） |
+| `GetURL` | `GetURL(ctx context.Context, options im.BosFileURLOptions) (im.BosFileURLResult, error)` | `GET https://infoflow-open-gateway.baidu.com/im/bos/getUrl` |
+| `GetDownloadURLPrivate` | `GetDownloadURLPrivate(ctx context.Context, options im.FileDownloadURLOptions) (im.FileDownloadURLResult, error)` | `POST /open-file-service/file/get/download/url/robot-chat/byFid` |
+| `GetDownloadURLGroup` | `GetDownloadURLGroup(ctx context.Context, options im.FileDownloadURLOptions) (im.FileDownloadURLResult, error)` | `POST /open-file-service/file/get/download/url/byFid` |
+| `Download` | `Download(ctx context.Context, options im.DownloadFileOptions) (im.DownloadFileResult, error)` | 先解析下载 URL，再以 `x-openapi-gateway-identity: Bearer-<token>` 拉取字节 |
+
+- `Upload`：`File []byte` 必填；`FileName` 必填且不能含回车换行；`ObjectKey` 可选
+  （会原样写入 multipart 字段，不添加额外前缀）；`ExpirationSeconds` 为 1–86400，
+  默认 3600。上传成功后 SDK 自动调用 `GetURL` 拿短期 presigned URL 一起返回。
+  **上传后取 URL 失败不会重新上传**：返回 `*im.UploadURLRecoveryError`，其 `ObjectKey`
+  字段携带已上传的 object key，调用方可据此恢复。上传是写请求，传输层不自动重试。
+- `GetURL`：`ObjectKey` 必填；`ExpirationSeconds` 同上；可选
+  `ResponseContentDisposition`（如 `attachment; filename*=UTF-8''<urlencoded>`）。
+  返回 `URL` 与生效的 `ExpirationSeconds`。presigned URL 是短期 bearer-like 值，
+  **不要记录或长期保存**；涉及 URL 的错误诊断会脱敏（`MalformedResponseError.RawResponse()` 不含 url）。
+- `GetDownloadURLPrivate`：只需 `FID`；请求体 `{"fid":...,"chatType":1}`，单聊文件。
+- `GetDownloadURLGroup`：群文件必填 `FID`、`ChatID`、`FileMsgID`；可选 `ExpSeconds`
+  （正整数）。请求体 `{"fid":...,"chatType":2,"chatId":...,"fileMsgId":...,"expSeconds"?}`。
+- `Download`：`ChatType` 为 `im.FileChatPrivate`（1）或 `im.FileChatGroup`（2），群文件
+  还需 `ChatID`、`FileMsgID`；可选 `ExpSeconds`、`MaxBytes`（>0 时超出报错）。
+  返回 `Content []byte`、`ContentType`、`FileName`、`FileSize`。
+- 下载 URL 响应使用 B-file-url envelope：顶层 `code` 为 `ok`/缺省，`data.code` 为
+  `0`/`200`/缺省，`data.data`（或 `data`）提供 `url`/`fileName`/`fileSize`。平台业务
+  失败为 `BusinessError`。
+
+```go
+uploaded, err := client.Bot.IM.File.Upload(ctx, im.UploadFileOptions{
+	File: fileBytes, FileName: "hello.txt", ObjectKey: "safe-disposable/hello.txt", ExpirationSeconds: 900,
+})
+// uploaded.ObjectKey / uploaded.URL（短期，勿落盘）
+
+downloaded, err := client.Bot.IM.File.Download(ctx, im.DownloadFileOptions{
+	FID: "FA62EE1945347CFD7BE37F44B40045B4", ChatType: im.FileChatPrivate, MaxBytes: 20*1024*1024,
+})
+// downloaded.Content / FileName / FileSize
+```
+
 ## Bot IM：群生命周期
 
 入口为 `client.Bot.IM.Group`。请求类型字段如下：`CreateGroupRequest.MemberList` 是 `[]string`；`MembersRequest.MemberList` 与 `MembersRequest.AgentIDList` 是平台约定的逗号分隔字符串；`GroupID` 为群 ID；`GroupOwner` 为群主；`Name`、`Bulletin`、`SidebarLink` 按名称填写；`SetManagersRequest` 同时携带用户和机器人管理员数组；`ModifyUserRemarkRequest` 携带群 ID、用户标识和备注。
@@ -336,6 +467,12 @@ r, err := client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{En
 - `DispatchFrame(ctx context.Context, raw []byte) error`：解析 JSON 并自动识别 private/group/event/trigger 路由；`raw` 必须是 JSON 对象。
 - `DispatchPayload(ctx context.Context, payload map[string]any, raw []byte) error`：用于传输层已解码的 payload，payload 和 raw 会复制后再交给 handler。
 - `OnSummary(route string, options events.SummaryEventOptions, handler events.SummaryHandler) (func(), error)`：将摘要事件转换为 `SummaryEventResult`；返回幂等清理函数。`IncludeRaw` 为 true 才保留原始 payload。
+- `OnInteractionSubmit(handler events.InteractionSubmitHandler) (func(), error)`：为
+  `event.interaction_submit` 路由安装类型化 handler，handler 接收归一化后的
+  `events.InteractionSubmitEvent`；返回幂等清理函数。`NormalizeInteractionSubmitEvent(event events.Event) (events.InteractionSubmitEvent, error)`
+  把协议原始帧归一化为稳定字段（`EventID`、`CardInstanceID`、`UserID`、`Timestamp`、
+  `GroupID`、`CardID`、`Version`、`Caller`、`Receiver`），`Submit` 为透传的不解释载荷；
+  非交互提交帧返回 `*events.InteractionSubmitError`。
 
 事件 handler 签名为 `func(context.Context, events.Event) error`。`Event.Payload()`、`RawPayload()` 都返回防御性拷贝。解析失败返回 `*events.ParseError`，handler 错误通过 `OnError`/诊断回调报告。最小示例：
 
@@ -492,6 +629,53 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 | `VoiceTranscriptionResult` | `Code string`（`data.code`）；`Content string`（`data.content`） | JSON 结果字段；另有 `RawJSON() json.RawMessage` |
 
 `CreateStreamingCard`、`UpdateUserStreamingCard`、`UpdateGroupStreamingCard` 的参数 `p json.RawMessage` 必须是合法 JSON；SDK 不展开其平台定义的嵌套结构，原样作为请求 body 发送并返回 `json.RawMessage`。这三个方法的参数不是 `map[string]any`，调用示例应使用 `json.RawMessage` 或 `json.Marshal` 的结果。
+
+### Bot IM 文件、StreamingCardSession 与 Bubble 卡类型
+
+#### `im.FileService` 请求与结果
+
+| 类型 | 字段（Go 类型；必填/约束） | JSON/query 字段 |
+|-|-|-|
+| `UploadFileOptions` | `File []byte`（必填，非空）；`FileName string`（必填，不能含 `\r`/`\n`）；`ObjectKey string`（可选）；`ExpirationSeconds int`（1–86400，0 表示默认 3600） | multipart 字段 `file`（filename=`FileName`）、可选 `objectKey` |
+| `UploadFileResult` | `ObjectKey string`（`data.object_key`，必有）；`ETag string`（`data.e_tag`，可选）；`URL string`（上传后 getUrl 得到的短期 URL）；`ExpirationSeconds int` | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |
+| `BosFileURLOptions` | `ObjectKey string`（必填，非空白）；`ExpirationSeconds int`（1–86400）；`ResponseContentDisposition string`（可选） | query `objectKey`、`expirationSeconds`、`responseContentDisposition` |
+| `BosFileURLResult` | `ObjectKey string`；`URL string`（`data.url`，必有）；`ExpirationSeconds int`（`data.expiration_seconds`，缺省用请求值） | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |
+| `FileDownloadURLOptions` | `FID string`（必填，非空白）；`ChatID string`、`FileMsgID string`（群路由必填）；`ExpSeconds int`（可选，正整数） | 私聊 body `fid`、`chatType=1`；群 body `fid`、`chatType=2`、`chatId`、`fileMsgId`、可选 `expSeconds` |
+| `FileDownloadURLResult` | `URL string`（必有）；`FileName string`（可选）；`FileSize int64`（可选） | B-file-url envelope 的 `data.data`；另有 `RawJSON() json.RawMessage` |
+| `DownloadFileOptions` | `FID string`（必填）；`ChatType im.FileChatType`（`FileChatPrivate=1`/`FileChatGroup=2`）；`ChatID string`、`FileMsgID string`（群必填）；`ExpSeconds int`（可选）；`MaxBytes int64`（可选，>0 时超出报错） | 先走下载 URL 路由，再以 `x-openapi-gateway-identity` 拉取字节 |
+| `DownloadFileResult` | `URL string`；`FileName string`；`FileSize int64`；`Content []byte`；`ContentType string`（响应 `Content-Type`） | 下载字节与元数据 |
+
+`Upload` 在 getUrl 失败时返回 `*im.UploadURLRecoveryError`，其 `ObjectKey` 字段携带已上传
+的 object key（不会重新上传）；`errors.As` 可提取。涉及 URL 的错误会把 URL 从
+`MalformedResponseError.RawResponse()` 中脱敏。
+
+#### `im.StreamingCardSession` 类型
+
+| 类型 | 字段（Go 类型；必填/约束） | 说明 |
+|-|-|-|
+| `StreamingCardTargetType` | `string`；`im.StreamingCardTargetUser` / `im.StreamingCardTargetGroup` | 会话接收方类型 |
+| `StreamingCardTarget` | `Type StreamingCardTargetType`（必填）；`ID string`（必填，非空白） | 私聊为用户登录名，群聊为群 ID |
+| `StreamingCardSessionOptions` | `Target StreamingCardTarget`（必填）；`UserIDs []string`（默认 `[Target.ID]`）；`NotifyList []map[string]any`（默认群 `[{"to_type":2,"to_ids":[Target.ID]}]`）；`AnswerFormat string`（`markdown`/`text`）；`InitialText string` | `NewStreamingCardSession` 入参 |
+| `StreamingCardSessionState` | `Target StreamingCardTarget`；`ModifyToken string`；`Version int`；`Started bool`；`Done bool`；`Failed bool`；`UpdateFails int`；`AnswerText string`；`ReasoningText string` | `State()` 只读快照 |
+
+#### `im.BubbleWorkflowCard*` 类型
+
+| 类型 | 字段（Go 类型；必填/约束） | JSON 字段 |
+|-|-|-|
+| `BubbleWorkflowCardRenderOptions` | `CardID string`（必填）；`CardInstanceID string`（可选）；`Caller BubbleWorkflowCardCaller`（`CallerName` 必填）；`Question string`（可选）；`Receiver BubbleWorkflowCardReceiver`（`Type` 必填 `group`/`user`，`ID` 必填）；`Card BubbleWorkflowCardDefinition`（`Components` ≤ 8、`Buttons` ≤ 6）；`RefreshDefaultIntermediateState *bool`（可选） | `card_id`、`card_type=general_form`、`card_instance_id`、`caller{caller_name,request_id}`、`question`、`receiver{type,id}`、`card`、`refresh_default_intermediate_state` |
+| `BubbleWorkflowCardDefinition` | `Title string`（可选）；`Components []BubbleWorkflowCardComponent`；`Buttons []BubbleWorkflowCardButton` | `card.title`、`card.components`、`card.buttons` |
+| `BubbleWorkflowCardComponent` | `ComponentID string`（必填且唯一）；`Type BubbleWorkflowCardComponentType`（`text`/`input`/`single-select`/`multi-select`/`dropdown-single`/`dropdown-multi`）；`Text string`（text 必填）；`Description string`（可选）；`PlaceholderText string`（input/dropdown 可选）；`Options []BubbleWorkflowCardOption`（选择类必填非空，每项 `Value` 非空） | `component_id`、`type`、`text`、`description`、`placeholder_text`、`options[{value}]` |
+| `BubbleWorkflowCardButton` | `EventKey string`（必填）；`Text string`（必填） | `event_key`、`text` |
+| `BubbleWorkflowCardRenderResult` | `OK bool`；`Created bool`；`Caller *BubbleWorkflowCardCaller`；`Receiver *BubbleWorkflowCardReceiver`；`CardInfo *BubbleWorkflowCardCardInfo`（`CardID`/`CardType`/`Revision *int`）；`Recognized bool`；`Updated bool` | 结果字段按 B-bubble envelope 解码；另有 `RawJSON() json.RawMessage` |
+
+#### `events.InteractionSubmitEvent`
+
+`InteractionSubmitEvent` 字段为 `EventID string`（`MsgId`）、`CardInstanceID string`、
+`UserID string`、`Timestamp time.Time`（`Time` 毫秒）、`GroupID string`（`groupId`）、
+`CardID string`（`cardId`）、`Version string`、`Caller events.InteractionSubmitCaller`
+（`callerName`/`requestId`）、`Receiver events.InteractionSubmitReceiver`（`id`/`type`）、
+`Submit any`（透传不解释）、`Payload map[string]any`（原始载荷防御性拷贝）。非交互提交
+载荷的归一化返回 `*events.InteractionSubmitError`。
 
 ### Bot IM 群请求与结果
 

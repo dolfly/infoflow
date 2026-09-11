@@ -6,5 +6,6 @@ import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/robot"
 type Service struct {
 	Message MessageService
 	Group   GroupService
+	File    FileService
 	Menu    robot.MenuService
 }
