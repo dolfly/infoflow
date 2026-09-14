@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/envelope"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
@@ -231,6 +232,102 @@ type MessageItem struct {
 	Content     json.RawMessage `json:"content"`
 	Ext         json.RawMessage `json:"ext"`
 }
+
+// WorkCardContent is the normalized first-class `app_msg` / `work_card` message
+// content. The message read APIs only return the card ID: the card body
+// (title, description, buttons) is created through the streaming-card / bubble
+// workflow-card routes and is not available through the read interface.
+type WorkCardContent struct {
+	Type   string `json:"type"`
+	CardID string `json:"cardId"`
+}
+
+// WorkCard returns the normalized work_card content and whether the message is
+// recognized as a work_card. A work_card whose cardId is missing, null, or
+// non-string is still recognized with an empty CardID so it renders as
+// "[工作卡片]" instead of falling back to an unknown shape.
+func (m MessageItem) WorkCard() (WorkCardContent, bool) {
+	var c struct {
+		Type   string          `json:"type"`
+		CardID json.RawMessage `json:"cardId"`
+	}
+	if err := json.Unmarshal(m.Content, &c); err != nil {
+		return WorkCardContent{}, false
+	}
+	if c.Type != "work_card" {
+		return WorkCardContent{}, false
+	}
+	cardID := ""
+	if len(c.CardID) > 0 {
+		var s string
+		if err := json.Unmarshal(c.CardID, &s); err == nil {
+			cardID = s
+		}
+	}
+	return WorkCardContent{Type: c.Type, CardID: cardID}, true
+}
+
+// WorkCardText renders the work_card placeholder text:
+// "[工作卡片 cardId=<cardId>]", or "[工作卡片]" when the cardId is missing or
+// invalid. It returns "" when the message is not a recognized work_card.
+func (m MessageItem) WorkCardText() string {
+	content, ok := m.WorkCard()
+	if !ok {
+		return ""
+	}
+	if content.CardID == "" {
+		return "[工作卡片]"
+	}
+	return "[工作卡片 cardId=" + content.CardID + "]"
+}
+
+// workCardTimeLayout renders the message send time in Beijing time
+// (Asia/Shanghai, UTC+8) as "2006-01-02 15:04:05", matching the
+// Owner-confirmed transcript line format.
+const workCardTimeLayout = "2006-01-02 15:04:05"
+
+// beijingTimeZone is a fixed UTC+8 zone so rendering is deterministic and does
+// not depend on the host's tzdata.
+var beijingTimeZone = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+// workCardTime renders the message send time in Beijing time.
+func (m MessageItem) workCardTime() string {
+	return time.UnixMilli(m.SendTime).In(beijingTimeZone).Format(workCardTimeLayout)
+}
+
+// messageSenderLabel renders the transcript speaker label: a human sender uses
+// its uuapId, a robot sender (agentId without uuapId) uses "bot#<agentId>", and
+// anything else falls back to "user#<userId>".
+func (m MessageItem) messageSenderLabel() string {
+	var s struct {
+		UUAPID  string `json:"uuapId"`
+		AgentID int64  `json:"agentId"`
+		UserID  int64  `json:"userId"`
+	}
+	// A malformed sender falls back to "user#0" instead of failing the render.
+	_ = json.Unmarshal(m.Sender, &s)
+	if s.UUAPID != "" {
+		return s.UUAPID
+	}
+	if s.AgentID != 0 {
+		return "bot#" + strconv.FormatInt(s.AgentID, 10)
+	}
+	return "user#" + strconv.FormatInt(s.UserID, 10)
+}
+
+// WorkCardTextLine renders the full transcript line for a work_card message in
+// the Owner-confirmed format:
+//
+//	[<time>] [msgId:<msgId>] bot#<agentId>: [工作卡片 cardId=<cardId>]
+//
+// It returns "" when the message is not a recognized work_card.
+func (m MessageItem) WorkCardTextLine() string {
+	if _, ok := m.WorkCard(); !ok {
+		return ""
+	}
+	return "[" + m.workCardTime() + "] [msgId:" + m.MessageID + "] " + m.messageSenderLabel() + ": " + m.WorkCardText()
+}
+
 type ListGroupMessagesResult struct {
 	HasMore   bool
 	PageToken string

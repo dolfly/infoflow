@@ -21,6 +21,16 @@
   always-empty `FreeBusyResult.Email` field and raw `[]json.RawMessage`
   `FreeBusyList` element type are removed.
 
+- Add first-class `app_msg` / `work_card` support to group message reads.
+  `MessageItem.WorkCard()` normalizes `content` into a typed `im.WorkCardContent`
+  exposing `cardId` (missing, null, or non-string `cardId` falls back to an
+  empty string instead of becoming unknown), and `WorkCardText()` /
+  `WorkCardTextLine()` render the transcript placeholder
+  `[工作卡片 cardId=<cardId>]` (or `[工作卡片]` when the cardId is absent) with a
+  Beijing-time `[<time>] [msgId:<msgId>]` prefix and a `bot#<agentId>` sender
+  label for robot senders (humans keep their `uuapId` label). Backward
+  compatible: the raw `Content` / `Sender` JSON fields are unchanged.
+
 - Add three additive Bot IM capability families under `client.Bot.IM`,
   matching the Node/Python public surface without changing existing behavior:
   - `File` (`client.Bot.IM.File`): BOS multipart `Upload`

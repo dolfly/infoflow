@@ -343,6 +343,12 @@ Calendar and meeting APIs are implemented and no longer deferred.
 facade is available via `client.User.Calendar` / `client.User.Meeting`.
 See `API_REFERENCE.md` for the full contract and the real-smoke sequence.
 
+Group message reads normalize `app_msg` / `work_card` content into a typed
+`im.WorkCardContent` exposing `cardId` and render transcript lines
+(`MessageItem.WorkCardTextLine`, `[工作卡片 cardId=<cardId>]` with a Beijing-time
+`[<time>] [msgId:<msgId>]` prefix and a `bot#<agentId>` label for robot
+senders). Other message content shapes remain exposed as raw `json.RawMessage`.
+
 File capabilities are no longer deferred. `client.Bot.IM.File` supports in-memory
 multipart BOS `Upload` (fixed `https://infoflow-open-gateway.baidu.com` gateway),
 temporary presigned `GetURL` (`GET /im/bos/getUrl`), chat-file download URLs
