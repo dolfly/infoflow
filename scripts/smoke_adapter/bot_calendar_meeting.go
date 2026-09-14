@@ -56,15 +56,13 @@ func runBotCalendar(ctx context.Context, client *infoflow.Client, env environmen
 	_, deleteErr := client.Bot.Calendar.DeleteEvent(ctx, botcalendar.EventRequest{CalendarID: env.botCalendarID, EventID: eventID})
 	r.CleanupStatus = "completed"
 	r.Status = "passed"
+	r.Evidence = evidence("sdk_public_bot_calendar", "created_updated_read_deleted")
 	for _, callErr := range []error{getErr, updateErr, busyErr, deleteErr} {
 		if callErr != nil {
 			r.Status = "failed"
 			r.Evidence = failureEvidence("sdk_public_bot_calendar", callErr)
 			break
 		}
-	}
-	if r.Evidence == nil {
-		r.Evidence = evidence("sdk_public_bot_calendar", "created_updated_read_deleted")
 	}
 	return r
 }

@@ -28,6 +28,9 @@ Capability packages never import the aggregate root. Bot-only callback and
 realtime machinery stays below `bot/internal`; infrastructure shared by both
 identity families stays in root `internal`. Go tests remain colocated by package
 as standard `*_test.go` files; the repository does not use a `src` directory.
+External consumer tests (`package <pkg>_test`) may import the root to exercise
+the public `infoflow.NewClient` facade against a mock server; in-package tests
+cannot import the root because the import cycle is rejected at compile time.
 
 The SDK keeps one root package facade while separating protocol and runtime
 responsibilities into focused packages:

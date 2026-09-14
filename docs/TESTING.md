@@ -29,7 +29,7 @@ gofmt -w path/to/changed.go path/to/changed_test.go
 - `example_test.go:ExampleNewClient` 验证最小 Client 创建路径。
 - `example_test.go:ExampleConfigError` 验证 typed configuration error。
 
-README 包含 L1 Client、事件 dispatcher、Webhook、WebSocket、可观测性和 typed error 的完整示例。公开方法的离线参考从 [API_REFERENCE.md](../API_REFERENCE.md) 开始。
+README 包含 L1 Client、事件 dispatcher、Webhook、WebSocket、可观测性和 typed error 的完整示例。公开方法的离线参考从 [API_REFERENCE.md](API_REFERENCE.md) 开始。
 
 ## 回归测试
 

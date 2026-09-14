@@ -132,6 +132,23 @@ items, err := client.Bot.IM.Message.GetMessage(ctx, im.GetMessageRequest{
 })
 ```
 
+### work_card 归一化与文本行渲染
+
+群消息读取（`ListGroupMessages` / `GetMessage`）返回的 `MessageItem.Content` 保持原始
+`json.RawMessage`，但对 `app_msg` / `work_card` 提供一等化访问：
+
+- `MessageItem.WorkCard() (im.WorkCardContent, bool)`：识别
+  `{ "type": "work_card", "cardId" }`，返回结构化 `WorkCardContent{Type, CardID}`；
+  `cardId` 缺失、为 `null` 或非字符串时 `CardID` 兜底为空串，仍识别为一等
+  work_card（不落到 unknown）。
+- `MessageItem.WorkCardText() string`：渲染占位文本 `[工作卡片 cardId=<cardId>]`，
+  `cardId` 缺失/非法时渲染 `[工作卡片]`；非 work_card 返回空串。
+- `MessageItem.WorkCardTextLine() string`：渲染完整文本行
+  `[<time>] [msgId:<msgId>] bot#<agentId>: [工作卡片 cardId=<cardId>]`。
+  `<time>` 为北京时区（UTC+8）的 `2006-01-02 15:04:05`；机器人发送者
+  （`sender` 含 `agentId` 且无 `uuapId`）前缀 `bot#<agentId>`，真人发送者沿用
+  `uuapId`；非 work_card 返回空串。
+
 ### RevokeUserMessage、RevokeGroupMessage、SetGroupMessagePin
 
 - 用途：撤回用户消息、撤回群消息、置顶/取消置顶群消息。
@@ -439,10 +456,21 @@ r, err := client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{En
 ### Bot Calendar
 
 - `CreateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`POST /workflow/api/calendar/qyOpenApi/v1/createEvent`，从响应得到 `EventID`。
+  `EventRequest.BodyType` 与 `EventRequest.Conference` 有安全默认值：真实服务会以
+  业务码 `410` 拒绝缺失/为空的 `bodyType`（`BodyType参数错误`）、缺失/为 null 的
+  `conference`（`conference不能为null`）以及 `conference.bzType != 1` 的请求。
+  因此 SDK 在 `CreateEvent` / `UpdateEvent` 中对 `BodyType` 缺省为 `"Text"`，
+  对 `Conference` 缺省为 `{"bzType":1}`；调用方显式设置的值原样保留。
 - `UpdateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`PUT .../updateEvent`，`CalendarID` 和 `EventID` 作为 query 标识。
 - `DeleteEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`DELETE .../deleteEvent`，用于清理本次 smoke 创建的日程。
 - `GetEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`GET .../getEvent`。
 - `GetFreeBusy(ctx, calendar.FreeBusyRequest) (calendar.FreeBusyResult, error)`：`POST .../freeBusy`。
+  平台会返回两种响应形态，SDK 均已归一化为 `FreeBusyResult.FreeBusyList []FreeBusyItem`：
+  对象形态 `{"code":"ok","data":{"freeBusyList":[...]}}` 与数组形态
+  `{"code":"ok","data":{"code":"ok","data":[...]}}`（`data.data` 数组 + snake_case 字段）。
+  `FreeBusyItem` 字段对齐 Node 参考实现：`Email`、`Appointments []FreeBusyAppointment`
+  （`start_time`/`end_time`，Unix 秒）、`BusySlots []BusySlot`（`start`/`end`）。
+  当平台未直接返回 `busySlots` 时，SDK 由 `appointments` 派生；`busySlots` 恒为非空。
 
 ### Bot Meeting
 
@@ -626,6 +654,7 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 | `EmojiRequest` | `FromUID string`、`BaseMessageID string`（必填）；`ChatType int`（必填，2 或 7）；`ChatID int64`（可选，`chatId`）；`MessageID2`、`ReplyContent`、`ReplyDescription string`（添加表情时 `MessageID2`、`ReplyContent` 必填，其余可选） | JSON `fromUid`、`chatType`、`chatId`、`baseMsgId`、`msgId2`、`replyContent`、`replyDesc` |
 | `ListGroupMessagesResult` | `HasMore bool`（`data.hasMore`）；`PageToken string`（`data.pageToken`）；`Items []im.MessageItem`（`data.items`） | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |
 | `MessageItem` | `MessageType string`（`msgType`）；`SubType string`（`subType`）；`MessageID string`（`msgId`）；`Sender json.RawMessage`（`sender`，开放对象）；`SendTime int64`（`sendTime`）；`DeletedFlag int`（`deletedFlag`）；`Content json.RawMessage`（`content`，按消息类型展开）；`Ext json.RawMessage`（`ext`，开放对象） | JSON 字段见左列 |
+| `WorkCardContent` | `Type string`（`type`，`work_card`）；`CardID string`（`cardId`，缺失/`null`/非字符串时兜底为空串） | `MessageItem.WorkCard()` 返回的归一化 work_card 结构；另有 `MessageItem.WorkCardText()` / `WorkCardTextLine()` 渲染方法（见上文 work_card 小节） |
 | `VoiceTranscriptionResult` | `Code string`（`data.code`）；`Content string`（`data.content`） | JSON 结果字段；另有 `RawJSON() json.RawMessage` |
 
 `CreateStreamingCard`、`UpdateUserStreamingCard`、`UpdateGroupStreamingCard` 的参数 `p json.RawMessage` 必须是合法 JSON；SDK 不展开其平台定义的嵌套结构，原样作为请求 body 发送并返回 `json.RawMessage`。这三个方法的参数不是 `map[string]any`，调用示例应使用 `json.RawMessage` 或 `json.Marshal` 的结果。
