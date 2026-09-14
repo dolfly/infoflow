@@ -142,6 +142,16 @@ func checkRootImports(root string) error {
 			if walkErr != nil || item.IsDir() || filepath.Ext(path) != ".go" {
 				return walkErr
 			}
+			// External consumer tests (package <pkg>_test) legitimately import
+			// the aggregate root to exercise the public `infoflow.NewClient`
+			// facade against a mock server (e.g. bot/robot/service_test.go).
+			// In-package tests cannot import the root either way because the
+			// import cycle is rejected at compile time. Skip *_test.go so the
+			// check enforces the ARCHITECTURE.md rule "capability packages
+			// never import the aggregate root" for production code only.
+			if strings.HasSuffix(item.Name(), "_test.go") {
+				return nil
+			}
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return err

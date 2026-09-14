@@ -439,10 +439,21 @@ r, err := client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{En
 ### Bot Calendar
 
 - `CreateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`POST /workflow/api/calendar/qyOpenApi/v1/createEvent`，从响应得到 `EventID`。
+  `EventRequest.BodyType` 与 `EventRequest.Conference` 有安全默认值：真实服务会以
+  业务码 `410` 拒绝缺失/为空的 `bodyType`（`BodyType参数错误`）、缺失/为 null 的
+  `conference`（`conference不能为null`）以及 `conference.bzType != 1` 的请求。
+  因此 SDK 在 `CreateEvent` / `UpdateEvent` 中对 `BodyType` 缺省为 `"Text"`，
+  对 `Conference` 缺省为 `{"bzType":1}`；调用方显式设置的值原样保留。
 - `UpdateEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`PUT .../updateEvent`，`CalendarID` 和 `EventID` 作为 query 标识。
 - `DeleteEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`DELETE .../deleteEvent`，用于清理本次 smoke 创建的日程。
 - `GetEvent(ctx, calendar.EventRequest) (calendar.EventResult, error)`：`GET .../getEvent`。
 - `GetFreeBusy(ctx, calendar.FreeBusyRequest) (calendar.FreeBusyResult, error)`：`POST .../freeBusy`。
+  平台会返回两种响应形态，SDK 均已归一化为 `FreeBusyResult.FreeBusyList []FreeBusyItem`：
+  对象形态 `{"code":"ok","data":{"freeBusyList":[...]}}` 与数组形态
+  `{"code":"ok","data":{"code":"ok","data":[...]}}`（`data.data` 数组 + snake_case 字段）。
+  `FreeBusyItem` 字段对齐 Node 参考实现：`Email`、`Appointments []FreeBusyAppointment`
+  （`start_time`/`end_time`，Unix 秒）、`BusySlots []BusySlot`（`start`/`end`）。
+  当平台未直接返回 `busySlots` 时，SDK 由 `appointments` 派生；`busySlots` 恒为非空。
 
 ### Bot Meeting
 

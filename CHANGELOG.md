@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Fix `client.Bot.Calendar.CreateEvent` / `UpdateEvent` request shape (discovered
+  in real-service smoke): the qyOpenApi platform rejects a missing/empty
+  `bodyType` (`BodyType参数错误`), a missing/null `conference`
+  (`conference不能为null`), and `conference.bzType != 1`, all with business code
+  `410`. `EventRequest.BodyType` and `EventRequest.Conference` now have safe
+  defaults (`"Text"` and `{"bzType":1}`) applied when the caller leaves the
+  zero value, so natural usage produces an accepted request. Explicit values
+  are preserved.
+
+- Fix `client.Bot.Calendar.GetFreeBusy` response parsing (QA CAL-005): the
+  qyOpenApi `freeBusy` route returns either an object
+  (`data.freeBusyList`) or a bare array (`data.data` 数组 + snake_case 字段).
+  `FreeBusyResult.FreeBusyList` is now `[]FreeBusyItem` with typed
+  `Email` / `Appointments` (`start_time`/`end_time`) / `BusySlots`
+  (`start`/`end`), aligned with the Node reference `FreeBusyItem`; `busySlots`
+  is always populated (derived from `appointments` when absent). The previous
+  always-empty `FreeBusyResult.Email` field and raw `[]json.RawMessage`
+  `FreeBusyList` element type are removed.
+
 - Add three additive Bot IM capability families under `client.Bot.IM`,
   matching the Node/Python public surface without changing existing behavior:
   - `File` (`client.Bot.IM.File`): BOS multipart `Upload`

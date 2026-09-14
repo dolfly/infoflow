@@ -332,7 +332,16 @@ to the Node reference's full T2 send helpers. It accepts one string user
 identifier and text payloads while retaining local validation, generated group
 client message IDs, typed results, and defensive raw retention. Recipient
 collection normalization, rich text, Markdown, images, replies, AT/CMD variants,
-calendar, and meeting APIs remain deferred.
+remain deferred.
+
+Calendar and meeting APIs are implemented and no longer deferred.
+`client.Bot.Calendar` (qyOpenApi) provides `CreateEvent`, `UpdateEvent`,
+`DeleteEvent`, `GetEvent`, and `GetFreeBusy` over the
+`/workflow/api/calendar/qyOpenApi/v1` routes; `client.Bot.Meeting` provides
+`CallMeeting`, `BatchInvite`, `JoinGroup`, `FetchASR`, `FetchAIGC`,
+`FetchAigcByEventId`, and `FetchLinkInfo`. A user-identity calendar/meeting
+facade is available via `client.User.Calendar` / `client.User.Meeting`.
+See `API_REFERENCE.md` for the full contract and the real-smoke sequence.
 
 File capabilities are no longer deferred. `client.Bot.IM.File` supports in-memory
 multipart BOS `Upload` (fixed `https://infoflow-open-gateway.baidu.com` gateway),
