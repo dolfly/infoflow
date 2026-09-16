@@ -343,7 +343,7 @@ downloaded, err := client.Bot.IM.File.Download(ctx, im.DownloadFileOptions{
 | `RemoveMembers` | `RemoveMembers(ctx context.Context, r im.MembersRequest) (im.RawResult, error)` | `POST /robot/group/removeMembers`；字段同 `AddMembers` | 只校验 `GroupID`；是否至少提供成员列表由平台处理。 |
 | `UpdateName` | `UpdateName(ctx context.Context, r im.UpdateGroupNameRequest) (im.RawResult, error)` | `POST /robot/group/updateName`；`{"groupId":1001,"name":"新名称"}` | `GroupID`、`Name` 必填。 |
 | `UpdateBulletin` | `UpdateBulletin(ctx context.Context, r im.UpdateBulletinRequest) (im.RawResult, error)` | `POST /robot/group/updateBulletin`；包含 `groupId`、`bulletin` | SDK 只校验 `GroupID`；`Bulletin` 空值也会发送，由平台解释。 |
-| `SetSidebar` | `SetSidebar(ctx context.Context, r im.SidebarRequest) (im.RawResult, error)` | `PUT /im/group/sidebar`；包含 `groupId`、`sidebarLink`、`autoOpen`、`customSidebar` | `GroupID` 必填。 |
+| `SetSidebar` | `SetSidebar(ctx context.Context, r im.SidebarRequest) (im.RawResult, error)` | `PUT /im/group/sidebar`；包含 `groupId`、`sidebarLink`；`autoOpen`、`customSidebar` 为可选（nil = 不修改） | `GroupID` 必填。 |
 | `AddChatTab` | `AddChatTab(ctx context.Context, r im.AddChatTabRequest) (im.RawResult, error)` | `POST /robot/group/addChatTab`；包含 `chatId`、`tabName`、`tabLink` | `ChatID`、`TabName`、`TabLink` 必填。 |
 | `UpdateMenuVisible` | `UpdateMenuVisible(ctx context.Context, r im.UpdateMenuVisibilityRequest) (im.RawResult, error)` | `POST /robot/group/updateMenuVisible`；包含 `groupId` 和 `customMenus:{"operationType":"show|hide","mainMenuKeys":[],"subMenuKeys":[]}` | `GroupID` 必填，`OperationType` 必须为 `show` 或 `hide`。 |
 | `SupportAuth` | `SupportAuth(ctx context.Context, r im.GroupIDRequest) (im.RawResult, error)` | `POST /robot/group/supportAuth`；`{"groupId":1001}` | `GroupID` 必填。 |
@@ -719,7 +719,7 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 | `MembersRequest` | `GroupID int64`（必填且大于 0）；`MemberList string`、`AgentIDList string`（至少一个非空；平台约定为逗号分隔字符串） | `groupId`、`memberList`、`agentIdList` |
 | `UpdateGroupNameRequest` | `GroupID int64`（必填且大于 0）；`Name string`（必填且非空） | `groupId`、`name` |
 | `UpdateBulletinRequest` | `GroupID int64`（必填且大于 0）；`Bulletin string`（SDK 不强制非空） | `groupId`、`bulletin` |
-| `SidebarRequest` | `GroupID int64`（必填且大于 0）；`SidebarLink string`（由平台解释）；`AutoOpen int`、`CustomSidebar int`（可选平台开关） | `groupId`、`sidebarLink`、`autoOpen`、`customSidebar` |
+| `SidebarRequest` | `GroupID int64`（必填且大于 0）；`SidebarLink string`（由平台解释）；`AutoOpen *int`、`CustomSidebar *int`（nil = 不修改；显式 0/1 时平台按字段出现即设置） | `groupId`、`sidebarLink`、`autoOpen`（omitempty）、`customSidebar`（omitempty） |
 | `AddChatTabRequest` | `ChatID int64`（必填且大于 0）；`TabName string`、`TabLink string`（必填且非空） | `chatId`、`tabName`、`tabLink` |
 | `MenuVisibility` | `OperationType string`（必填，`show` 或 `hide`）；`MainMenuKeys []string`、`SubMenuKeys []string`（可选；nil 会编码为空数组） | `customMenus.operationType`、`customMenus.mainMenuKeys`、`customMenus.subMenuKeys` |
 | `UpdateMenuVisibilityRequest` | `GroupID int64`（必填且大于 0）；`CustomMenus im.MenuVisibility`（必填） | `groupId`、`customMenus` |

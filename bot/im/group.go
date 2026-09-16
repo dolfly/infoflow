@@ -75,11 +75,16 @@ type UpdateBulletinRequest struct {
 	GroupID  int64  `json:"groupId"`
 	Bulletin string `json:"bulletin"`
 }
+
+// Int returns a pointer to v, for optional sidebar flags where nil means
+// "do not change".
+func Int(v int) *int { return &v }
+
 type SidebarRequest struct {
 	GroupID       int64  `json:"groupId"`
 	SidebarLink   string `json:"sidebarLink"`
-	AutoOpen      int    `json:"autoOpen"`
-	CustomSidebar int    `json:"customSidebar"`
+	AutoOpen      *int   `json:"autoOpen,omitempty"`
+	CustomSidebar *int   `json:"customSidebar,omitempty"`
 }
 type AddChatTabRequest struct {
 	ChatID  int64  `json:"chatId"`
@@ -298,7 +303,10 @@ func (s *GroupService) SetSidebar(ctx context.Context, r SidebarRequest) (RawRes
 	if e := validGroupID(ctx, r.GroupID); e != nil {
 		return RawResult{}, e
 	}
-	if r.AutoOpen < 0 || r.AutoOpen > 1 || r.CustomSidebar < 0 || r.CustomSidebar > 1 {
+	if r.AutoOpen != nil && (*r.AutoOpen < 0 || *r.AutoOpen > 1) {
+		return RawResult{}, sdkerrors.NewConfig("sidebar", "flags must be 0 or 1")
+	}
+	if r.CustomSidebar != nil && (*r.CustomSidebar < 0 || *r.CustomSidebar > 1) {
 		return RawResult{}, sdkerrors.NewConfig("sidebar", "flags must be 0 or 1")
 	}
 	t, e := s.tokens.Token(ctx)
