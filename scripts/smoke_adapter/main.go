@@ -3336,7 +3336,7 @@ func runDisposableGroup(ctx context.Context, client *infoflow.Client, env enviro
 		return err
 	})
 	call("set_sidebar", func() error {
-		_, err := client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+		_, err := client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: botim.Int(0), CustomSidebar: botim.Int(1)})
 		return err
 	})
 	call("add_chat_tab", func() error {
@@ -4149,7 +4149,7 @@ func runIsolatedGroupCase(ctx context.Context, client *infoflow.Client, env envi
 		case "im.group.menu-visibility.set":
 			_, err = client.Bot.IM.Group.UpdateMenuVisible(ctx, botim.UpdateMenuVisibilityRequest{GroupID: created.GroupID, CustomMenus: botim.MenuVisibility{OperationType: "show", MainMenuKeys: nonEmptyString(env.menuMainKey)}})
 		case "im.group.sidebar.replace":
-			_, err = client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+			_, err = client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: botim.Int(0), CustomSidebar: botim.Int(1)})
 		case "im.group.tab.create":
 			_, err = client.Bot.IM.Group.AddChatTab(ctx, botim.AddChatTabRequest{ChatID: created.GroupID, TabName: "SDK smoke", TabLink: "https://example.com/infoflow-sdk-smoke"})
 		case "im.group.members.remove":
@@ -4369,7 +4369,7 @@ func runFullDisposableGroup(ctx context.Context, client *infoflow.Client, env en
 		return err
 	})
 	call("PUT_im_group_sidebar", func() error {
-		_, err := client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: 0, CustomSidebar: 1})
+		_, err := client.Bot.IM.Group.SetSidebar(ctx, botim.SidebarRequest{GroupID: created.GroupID, SidebarLink: "https://example.com/infoflow-sdk-smoke", AutoOpen: botim.Int(0), CustomSidebar: botim.Int(1)})
 		return err
 	})
 	call("POST_robot_group_addChatTab", func() error {

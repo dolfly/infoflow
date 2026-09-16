@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Breaking: `im.SidebarRequest.AutoOpen` / `CustomSidebar` change from `int` to
+  `*int` (`json:"...,omitempty"`). `nil` means "do not change" and the field is
+  omitted from the request body; pass explicit 0/1 values via the new
+  `botim.Int(v int) *int` helper when the flags must be set. Previously the
+  zero value was always serialized, which made a link-only call also declare
+  both switches as 0 and require group-manager permission.
+
 - Fix `client.Bot.Calendar.CreateEvent` / `UpdateEvent` request shape (discovered
   in real-service smoke): the qyOpenApi platform rejects a missing/empty
   `bodyType` (`BodyType参数错误`), a missing/null `conference`

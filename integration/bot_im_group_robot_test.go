@@ -146,9 +146,19 @@ func TestGroupWorkbenchRequestShapes(t *testing.T) {
 			return e
 		}, func(b map[string]any) bool { return b["groupId"] == float64(7) }},
 		{"/api/v1/im/group/sidebar", http.MethodPut, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
-			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), botim.SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: 1, CustomSidebar: 0})
+			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), botim.SidebarRequest{GroupID: 7, SidebarLink: "https://x", AutoOpen: botim.Int(1), CustomSidebar: botim.Int(0)})
 			return e
-		}, func(b map[string]any) bool { return b["groupId"] == float64(7) && b["sidebarLink"] == "https://x" }},
+		}, func(b map[string]any) bool {
+			return b["groupId"] == float64(7) && b["sidebarLink"] == "https://x" && b["autoOpen"] == float64(1) && b["customSidebar"] == float64(0)
+		}},
+		{"/api/v1/im/group/sidebar", http.MethodPut, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
+			_, e := c.Bot.IM.Group.SetSidebar(context.Background(), botim.SidebarRequest{GroupID: 7, SidebarLink: "https://x"})
+			return e
+		}, func(b map[string]any) bool {
+			_, autoOpenOK := b["autoOpen"]
+			_, customSidebarOK := b["customSidebar"]
+			return b["groupId"] == float64(7) && b["sidebarLink"] == "https://x" && !autoOpenOK && !customSidebarOK
+		}},
 		{"/api/v1/im/group/managers/set", http.MethodPost, `{"code":"ok","data":{"errcode":0,"data":{}}}`, func(c *infoflow.Client) error {
 			_, e := c.Bot.IM.Group.SetManagers(context.Background(), botim.SetManagersRequest{GroupID: 7, UserEmails: []string{"member@example.com"}, RobotAgentIDs: []int64{}})
 			return e
