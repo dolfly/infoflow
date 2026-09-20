@@ -52,50 +52,30 @@ make regression-test PLAN="$PLAN" OUT="$OUT"
 
 计划和输出路径必须是绝对路径。adapter 会校验测试计划、`.sdk-test/adapter.json`，只运行所需 capability 的映射检查，并输出 `passed` 或 `blocked` 及脱敏证据。缺少计划、required adapter 未映射、检查失败或结果缺失都属于验证阻塞；不能把部分回归运行描述为可发布。
 
-## Smoke adapter
+## 真实 smoke（控制面归口）
 
-非公开 adapter 是 `go run ./scripts/smoke_adapter`。它从 stdin 读取一个 JSON case，从 stdout 输出一个标准化结果；只有出现下面的精确 gate 时才执行：
-
-```bash
-INFOFLOW_RUN_SAFE_ONLINE_SMOKE=1 \
-  go run ./scripts/smoke_adapter <<'EOF'
-{"case_id":"<case-id>","route_id":"<route-id>"}
-EOF
-```
-
-线上执行应使用控制面 suite runner，统一处理 case 顺序、依赖、节流、结果路径、环境别名和脱敏校验：
+真实服务 smoke 由控制面（`open-api-spec`）唯一归口，SDK 仓库不再包含连真实服务的
+smoke 实现，也不再有 SDK-local adapter 或实时 smoke 命令。统一入口是控制面的
+`tools/run-smoke.sh`，suite 选择、执行顺序与证据位置以控制面 smoke 文档为准：
 
 ```bash
 CONTROL_PLANE=/absolute/path/to/open-api-spec
-node "$CONTROL_PLANE/tools/run-smoke-suite.js" \
-  --change-id <change-id> \
-  --language go \
-  --sdk-repo /absolute/path/to/infoflow-go-sdk \
-  --suite /absolute/path/to/suite.json \
-  --case-id <case-id> \
-  --out /absolute/path/to/matrix.json \
-  --execute-live
+"$CONTROL_PLANE/tools/run-smoke.sh" <change-id> go <smoke-id>
 ```
 
-runner 会向子进程注入 `INFOFLOW_RUN_SAFE_ONLINE_SMOKE=1`、run ID、批准的群别名和请求间隔，并拒绝 adapter 输出中的敏感值，只持久化标准化 stdout。`--check-only` 只校验 adapter/suite 选择，不联网；线上执行必须使用 `--execute-live`。
+runner 注入统一凭据（`smoke.env`）、run ID、批准的群别名和请求间隔，拒绝输出中的
+敏感值，只把标准化证据持久化到控制面 `.runs/**` matrix 与 resource-ledger。
+SDK Worker 在自己的 `.runs/<change-id>/go/result.json` 记录 smoke 证据或显式
+blocked/waived；Team Lead 负责跨语言编排与聚合门禁。
 
 ## 实时 smoke
 
-实时 smoke 独立 gate，必须由 coordinator 按顺序执行。通常先 Webhook，再 WebSocket：
-
-```bash
-INFOFLOW_RUN_SAFE_ONLINE_REALTIME_SMOKE=1 \
-INFOFLOW_REALTIME_SMOKE_MODE=webhook \
-  go run ./scripts/realtime_smoke
-
-INFOFLOW_RUN_SAFE_ONLINE_REALTIME_SMOKE=1 \
-INFOFLOW_REALTIME_SMOKE_MODE=websocket \
-  go run ./scripts/realtime_smoke
-```
-
-Webhook 模式要求 owner 批准的 HTTPS callback URL、token、AES key 和监听地址。两种模式通常都要求先前 Webhook 配置的恢复 URL、token、AES key。唯一例外是精确的 `INFOFLOW_REALTIME_SMOKE_FINAL_MODE=websocket` owner waiver；此时 restore 报告为 `not_applicable`，平台可能保持 WebSocket 模式。缺少 restore 输入不会自动激活 waiver。
-
-实时 adapter 会验证 endpoint 分配、连接、心跳、回调注册、事件分发、ACK、重连、断开和恢复等阶段。它不能替代确定性的 `go test`，而是带外部状态的实时协议检查。
+实时 smoke（通常先 Webhook、再 WebSocket）是独立 gate，由控制面 coordinator 按顺序
+执行，验证 endpoint 分配、连接、心跳、回调注册、事件分发、ACK、重连、断开和恢复等
+阶段。它不能替代确定性的 `go test`，而是带外部状态的实时协议检查。Webhook 模式要求
+owner 批准的 HTTPS callback URL、token、AES key 和监听地址；恢复路径与
+`INFOFLOW_REALTIME_SMOKE_FINAL_MODE=websocket` owner waiver 语义由控制面套件执行
+并记录。
 
 ## 统一 smoke 环境
 

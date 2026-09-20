@@ -289,41 +289,18 @@ The exported L1 categories are `ConfigError`, `AuthError`, `HTTPError`,
 closed, secret-safe categories such as `websocket.SessionError` and
 `websocket.EndpointError`.
 
-## Safe-online smoke adapters
+## Real-service smoke
 
-The non-public L1 adapter is inert unless
-`INFOFLOW_RUN_SAFE_ONLINE_SMOKE=1`. The realtime adapter is independently inert
-unless `INFOFLOW_RUN_SAFE_ONLINE_REALTIME_SMOKE=1`. The coordinated runner
-injects credentials and owner-approved targets at execution time. Neither
-adapter prints or persists secrets, endpoint URLs, targets, raw frames,
-decrypted payloads, message content, response payloads, or message IDs. Normal
-format, vet, test, and race commands do not perform live requests.
+Real-service smoke is owned and executed by the control plane
+(`open-api-spec`) through its unified smoke entry (`tools/run-smoke.sh`),
+`smoke.env` credentials, and owner-approved targets. The SDK repository
+contains no live-service smoke implementation; normal format, vet, test, and
+race commands never perform live requests.
 
 Realtime code and local conformance coverage are complete, but no live
 realtime smoke has been run for this commit. Remote or release readiness
 remains blocked until the coordinator verifies Webhook and then WebSocket
 routes under the selected restoration policy.
-
-The coordinator invokes the adapter as `go run ./scripts/realtime_smoke` with
-`INFOFLOW_REALTIME_SMOKE_MODE=webhook` first and `websocket` second. The
-common-robot waiver additionally requires the exact
-`INFOFLOW_REALTIME_SMOKE_FINAL_MODE=websocket` gate. Under that gate prior
-restore URL/token/AES inputs are not required, the restore route is reported
-`not_applicable` with `owner_waiver: final_websocket_mode`, and the platform
-may remain in WebSocket callback mode after SDK disconnect. Missing restore
-inputs never activate the waiver; without it, both modes retain the explicit
-restoration path and require complete prior Webhook configuration. Webhook mode
-always requires the owner-approved temporary callback configuration and
-listener. The adapter reports only route IDs, categorical outcomes, waiver,
-and redaction metadata.
-
-WebSocket smoke always disables delayed automatic registration and performs
-the mode switch as one synchronous route phase. It actively interrupts its
-current transport to prove passive reconnect through a fresh endpoint/dial,
-and counts only business DATA—not lifecycle wildcard events—as event evidence.
-SIGINT/SIGTERM cleanup waits for registration to finish and disconnects the
-session; Webhook cleanup stops its listener. The non-waiver path then restores
-the prior Webhook configuration with an independent bounded context.
 
 ## Current boundary
 
