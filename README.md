@@ -1,23 +1,98 @@
 # InfoFlow Go SDK
 
-An idiomatic Go client for InfoFlow APIs. The current local-only build supports
-app-token authentication, text messages to users and groups, and the additive
-T4 realtime runtime: a shared event dispatcher, framework-neutral Webhook
-receive/registration, and reconnecting WebSocket sessions. Bot async generic
-message summary tasks are available through `client.Bot.MessageSummary`. Bot IM
-additionally provides file upload / temporary URL / chat-file download through
-`client.Bot.IM.File`, streaming-card sessions through
-`client.Bot.IM.Message.NewStreamingCardSession`, and bubble workflow cards plus
-the typed interaction-submit event through
-`client.Bot.IM.Message.RenderBubbleWorkflowCard` / `client.Bot.Events.OnInteractionSubmit`.
+An idiomatic Go client for InfoFlow APIs. It owns app-token acquisition and
+refresh, request authentication, response-envelope decoding, and typed errors,
+so application code talks to one `infoflow.NewClient` facade instead of the raw
+HTTP protocol.
 
-The module is not published and this repository intentionally has no remote.
-For local development, add this checkout to a `go.work` workspace. The future
-canonical import path is:
+The current surface covers text messages to users and groups, file upload and
+download, streaming-card sessions, bubble workflow cards, generic message
+summary tasks, calendar and meeting APIs, and the additive T4 realtime runtime:
+a shared event dispatcher, framework-neutral Webhook receive/registration, and
+reconnecting WebSocket sessions.
+
+## Requirements
+
+- Go 1.25 or newer; the module declares `go 1.25` in `go.mod`.
+- Reachability of `icode.baidu.com` for the module itself and of the internal
+  Go proxy for third-party dependencies.
+
+## Install and dependencies
+
+The module is distributed as semver tags in the iCode repository. There is no
+packaged artifact and no upload step: `go get` resolves the tagged source
+directly. Configure the proxy and the private-module rule once:
+
+```bash
+# Configure the internal Go proxy and the private-module rule (once).
+go env -w GOPROXY=https://goproxy.baidu-int.com
+go env -w GOPRIVATE=*.baidu.com
+
+# Install the current release.
+go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.1.0
+```
+
+Or declare the dependency in `go.mod` and let the toolchain resolve it:
+
+```text
+require icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk v0.1.0
+```
+
+```bash
+go mod tidy
+```
+
+- `goproxy.baidu-int.com` proxies and caches third-party dependencies only.
+  `icode.baidu.com` modules are resolved directly over iCode's Go meta
+  protocol, which is what `GOPRIVATE` (and the equivalent `GONOPROXY`) keeps
+  them off the proxy; the module itself needs no further configuration.
+- Commit `go.mod` and `go.sum` so every build resolves one exact version and
+  verifies its checksum.
+
+## Version selection
+
+`<module>` below is `icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk`.
+
+| Channel | Version form | Install command | Notes |
+|-|-|-|-|
+| Release | `v0.1.0` | `go get <module>@v0.1.0` | Current release; `@latest` resolves to it |
+| Beta | `v0.1.1-beta.1` | `go get <module>@v0.1.1-beta.1` | Must be pinned explicitly; while a release tag exists, `@latest` never selects a pre-release |
+
+- Tags are immutable. A correction ships as a new version (`v0.1.1`, or a new
+  `-beta.N`), never as a moved tag.
+- The `v2` major version and later require a `/v2` suffix on the module path.
+- Full channel rules: [docs/RELEASE.md](docs/RELEASE.md).
+
+## Verify the installation
+
+In a scratch module, construct the client and print the result:
 
 ```go
-import infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+package main
+
+import (
+	"fmt"
+
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+)
+
+func main() {
+	client, err := infoflow.NewClient(infoflow.Config{})
+	fmt.Println(client == nil, err)
+}
 ```
+
+```bash
+go mod init scratch
+go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.1.0
+go run .
+```
+
+The module resolved and compiled if the program reports a configuration error
+for the missing credential, for example
+`invalid InfoFlow configuration for AppKey: must not be blank`. `NewClient`
+validates configuration before any network call, so this check reaches no live
+API.
 
 ## Quick start
 
@@ -356,9 +431,19 @@ go test ./...
 go test -race ./...
 ```
 
+## Documentation map
+
+| Topic | Document |
+|-|-|
+| Public API surface, request and result types | [docs/API_REFERENCE.md](docs/API_REFERENCE.md) |
+| Release channel: tag releases, beta tags, consumer pinning | [docs/RELEASE.md](docs/RELEASE.md) |
+| Local validation, toolchains, and test commands | [docs/TESTING.md](docs/TESTING.md) |
+| Public behavior contract: wire mapping, authentication, errors, dependencies | [CONTRACT.md](CONTRACT.md) |
+| Runtime structure, package ownership, and data flow | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| User-visible change history | [CHANGELOG.md](CHANGELOG.md) |
+| Realtime route matrix | [spec/realtime.md](spec/realtime.md) |
+
 ## Contributing
 
 Follow the repository's patch and quality checks before submitting changes.
 For Go conventions, see the [Baidu Go coding guide](https://ku.baidu-int.com/d/AD4lVjdO8PfAC6).
-
-The module's release channel — semver tag releases vs. beta pre-release tags, and how consumers pin them — is documented in [`docs/RELEASE.md`](docs/RELEASE.md).
