@@ -360,3 +360,5 @@ go test -race ./...
 
 Follow the repository's patch and quality checks before submitting changes.
 For Go conventions, see the [Baidu Go coding guide](https://ku.baidu-int.com/d/AD4lVjdO8PfAC6).
+
+The module's release channel — semver tag releases vs. beta pre-release tags, and how consumers pin them — is documented in [`docs/RELEASE.md`](docs/RELEASE.md).
