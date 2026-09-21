@@ -796,4 +796,4 @@ func main() {
 }
 ```
 
-更完整的事件、Webhook、WebSocket 和错误处理流程见 [README](README.md)；验证命令和安全线上 smoke 边界见 [测试指南](docs/TESTING.md)。
+事件分发、Webhook、WebSocket 的完整方法契约见本文「Bot Events：事件分发」「Bot Webhook」「Bot WebSocket」，错误类型见本文「错误」；验证命令和安全线上 smoke 边界见 [测试指南](TESTING.md)。
