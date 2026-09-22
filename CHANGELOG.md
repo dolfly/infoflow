@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Unified source identifiers: the HTTP `X-OP-ACCESS-CHANNEL` header and the
+  WS handshake `X-Source` header both default to `go_sdk` when unset (empty or
+  whitespace). Explicit values are treated as a source prefix and normalized
+  to `{prefix}_go_sdk`; values that already carry the suffix (including the
+  default `go_sdk`) are kept unchanged — no `go_sdk_go_sdk`.
+
 - Breaking: `im.SidebarRequest.AutoOpen` / `CustomSidebar` change from `int` to
   `*int` (`json:"...,omitempty"`). `nil` means "do not change" and the field is
   omitted from the request body; pass explicit 0/1 values via the new

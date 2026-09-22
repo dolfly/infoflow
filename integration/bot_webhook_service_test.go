@@ -38,8 +38,8 @@ func TestWebhookClientSurfaceSharesDispatcherAndRegistersRequiredHeaders(t *test
 			if got := r.Header.Get("LOGID"); !regexp.MustCompile(`^[0-9]+$`).MatchString(got) {
 				t.Errorf("LOGID = %q, want non-empty numeric", got)
 			}
-			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "sdk" {
-				t.Errorf("X-OP-ACCESS-CHANNEL = %q, want sdk", got)
+			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "go_sdk" {
+				t.Errorf("X-OP-ACCESS-CHANNEL = %q, want go_sdk", got)
 			}
 			assertJSONEqual(t, readRequestBody(t, r), `{
 				"recallUrl":"https://callback.example.test/infoflow",

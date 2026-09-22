@@ -6,6 +6,26 @@ import (
 	"time"
 )
 
+func TestNormalizeSourceID(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "blank", value: "", want: "go_sdk"},
+		{name: "whitespace", value: " \t ", want: "go_sdk"},
+		{name: "explicit prefix", value: "myapp", want: "myapp_go_sdk"},
+		{name: "already suffixed idempotent", value: "myapp_go_sdk", want: "myapp_go_sdk"},
+		{name: "default value idempotent", value: "go_sdk", want: "go_sdk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeSourceID(tc.value); got != tc.want {
+				t.Errorf("normalizeSourceID(%q) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAdvanceGenerationPurgesOldReceiveAndWriterQueues(t *testing.T) {
 	completion := make(chan error, 1)
 	session := &Session{

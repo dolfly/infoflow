@@ -117,7 +117,7 @@ call `POST /imRobot/updateReCallUrl` with:
 ```
 
 The request omits `enWebSocket`, uses a numeric `LOGID`, and sends
-`X-OP-ACCESS-CHANNEL: sdk`. Registration switches platform callback delivery
+`X-OP-ACCESS-CHANNEL: go_sdk`. Registration switches platform callback delivery
 to Webhook mode; applications/coordinators are responsible for intentional
 mode changes and restoration.
 
@@ -148,9 +148,10 @@ URL/query, response body, or underlying error text.
 
 Phase 2 dials the allocated `ws`/`wss` URL immediately, optionally replaces
 only its host from `ConnectDomain`/`INFOFLOW_WS_CONNECT_DOMAIN`, adds
-`X-Source` (default `other`), disables compression, and extracts
-`connection_id`. The coder/websocket adapter uses one continuous binary read
-loop; transport callbacks only enqueue copied, generation-tagged events.
+`X-Source` (default `go_sdk`; explicit source prefixes normalize to
+`{prefix}_go_sdk`), disables compression, and extracts `connection_id`. The
+coder/websocket adapter uses one continuous binary read loop; transport
+callbacks only enqueue copied, generation-tagged events.
 
 `proto/frame.proto` is canonical and its generated binding is checked in.
 Methods are CONTROL=0, DATA=1, REQUEST=2, and RESPONSE=3. Encoding is
