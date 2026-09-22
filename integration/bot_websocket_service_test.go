@@ -39,7 +39,7 @@ func TestWebSocketModeRegistrarUsesDedicatedEnvelopeAndRouteHeaders(t *testing.T
 			if got := request.Header.Get("LOGID"); !regexp.MustCompile(`^[0-9]+$`).MatchString(got) {
 				t.Errorf("LOGID = %q", got)
 			}
-			if got := request.Header.Get("X-OP-ACCESS-CHANNEL"); got != "sdk" {
+			if got := request.Header.Get("X-OP-ACCESS-CHANNEL"); got != "go_sdk" {
 				t.Errorf("X-OP-ACCESS-CHANNEL = %q", got)
 			}
 			assertJSONEqual(t, readRequestBody(t, request), `{

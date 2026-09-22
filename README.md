@@ -1,364 +1,160 @@
+SDK: icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk
+语言: Go 1.25 或更高
+当前版本: v0.1.0
+最后核对: 2026-09-21
+安装: go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.1.0
+环境变量: GOPROXY / GOPRIVATE
+
 # InfoFlow Go SDK
 
-An idiomatic Go client for InfoFlow APIs. The current local-only build supports
-app-token authentication, text messages to users and groups, and the additive
-T4 realtime runtime: a shared event dispatcher, framework-neutral Webhook
-receive/registration, and reconnecting WebSocket sessions. Bot async generic
-message summary tasks are available through `client.Bot.MessageSummary`. Bot IM
-additionally provides file upload / temporary URL / chat-file download through
-`client.Bot.IM.File`, streaming-card sessions through
-`client.Bot.IM.Message.NewStreamingCardSession`, and bubble workflow cards plus
-the typed interaction-submit event through
-`client.Bot.IM.Message.RenderBubbleWorkflowCard` / `client.Bot.Events.OnInteractionSubmit`.
+InfoFlow OpenAPI 的 Go 客户端。SDK 负责 app token 的获取与刷新、请求鉴权、响应信封
+解码和类型化错误，业务代码面向 `infoflow.NewClient` 一个门面，不必自己处理原始 HTTP
+协议、鉴权头和 token 缓存。
 
-The module is not published and this repository intentionally has no remote.
-For local development, add this checkout to a `go.work` workspace. The future
-canonical import path is:
+## 环境要求
 
-```go
-import infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+Go 1.25 或更高版本（`go.mod` 声明 `go 1.25`）；能访问 `icode.baidu.com` 和厂内 Go proxy。
+
+## 安装与依赖
+
+本模块以 semver tag 发布在 iCode 仓库中，没有打包产物也没有上传步骤，`go get` 直接
+解析打了 tag 的源码。proxy 与私有模块规则只需配置一次：
+
+```bash
+go env -w GOPROXY=https://goproxy.baidu-int.com
+go env -w GOPRIVATE=*.baidu.com
+
+go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.1.0
 ```
 
-## Quick start
+也可以在 `go.mod` 里写 `require icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk v0.1.0` 再执行
+`go mod tidy`，让工具链解析。
+
+`goproxy.baidu-int.com` 只代理和缓存第三方依赖；`icode.baidu.com` 上的模块按 iCode 的 Go meta
+协议直连解析，`GOPRIVATE`（等价的还有 `GONOPROXY`）让它们绕过 proxy（版本锁定见 docs/RELEASE.md）。
+更完整的厂内 Go 环境配置（`GONOPROXY` / `GONOSUMDB` / `GO111MODULE`）见《百度内 Go Module 使用指南》（https://ku.baidu-int.com/knowledge/HFVrC7hq1Q/9IaD11zSiz/a1zD7CMpKX/0dd43c1b6d1a49）；上面两条已覆盖拉取本模块所需。
+
+安装校验：在临时模块中 `go mod init scratch`，加上上面的依赖，再写入下面的 `main.go` 并执行
+`go run .`：
 
 ```go
 package main
 
 import (
-    "context"
-    "log"
+	"fmt"
 
-    infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
 )
 
 func main() {
-    client, err := infoflow.NewClient(infoflow.Config{
-        AppKey:    "your-app-key",
-        AppSecret: "your-original-app-secret",
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-
-    userResult, err := client.Bot.IM.Message.SendToUser(
-        context.Background(),
-        "zhangsan",
-        "Hello!",
-    )
-    if err != nil {
-        log.Fatal(err)
-    }
-    _ = userResult.MessageKey
-
-    groupResult, err := client.Bot.IM.Message.SendToGroup(
-        context.Background(),
-        1671623,
-        "Hello, Group!",
-    )
-    if err != nil {
-        log.Fatal(err)
-    }
-    _ = groupResult.MessageID
+	_, err := infoflow.NewClient(infoflow.Config{})
+	fmt.Println(err)
 }
 ```
 
-The client accepts the original app secret. Authenticated HTTP paths hash it
-only while building the token request, cache the resulting token, and send
-`Authorization: Bearer-{token}` on authenticated API requests. WebSocket
-Phase-1 endpoint allocation is the isolated protocol exception that sends the
-raw app key/secret; its errors and diagnostics never expose them.
+真实输出是 `invalid InfoFlow configuration for AppKey: must not be blank`：空配置必然报错，
+能打印出这行就说明模块已解析、编译并运行通过，而 `NewClient` 在发起任何网络请求之前就完成
+校验，不会触达线上 API；仓库内等价示例见 `example_test.go:ExampleConfigError`。
 
-## Realtime events
+## 版本选择
 
-`client.Bot.Events` is one transport-neutral dispatcher shared by receivers and
-sessions created through `client.Bot.Webhook` and `client.Bot.WebSocket`. Register a
-handler once and use it with either receive mode:
+`<module>` 指 `icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk`。
+
+| 渠道 | 版本形式 | 安装命令 | 说明 |
+|-|-|-|-|
+| 正式版 | `v0.1.0` | `go get <module>@v0.1.0` | 当前正式版；`@latest` 会解析到它 |
+| Beta | `v0.1.0-beta.1`（形态示例） | `go get <module>@v0.1.0-beta.1` | 必须显式指定；存在正式版 tag 时 `@latest` 不会选中 |
+
+tag 不可重写，修复须发新版本；主版本 `v2` 起 module path 必须带 `/v2` 后缀，渠道规则见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+## 快速开始
+
+构造 Client、发一条消息、收一个事件：
 
 ```go
-import (
-    "context"
+package main
 
-    "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+import (
+	"context"
+	"log"
+
+	infoflow "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 )
 
-err := client.Bot.Events.On("private.text", func(ctx context.Context, event events.Event) error {
-    payload := event.Payload()       // defensive copy
-    raw := event.RawPayload()        // defensive copy
-    _, _ = payload, raw
-    return nil
-})
-```
+func main() {
+	client, err := infoflow.NewClient(infoflow.Config{AppKey: "your-app-key", AppSecret: "your-original-app-secret"})
+	if err != nil { log.Fatal(err) }
+	ctx := context.Background()
 
-Normalized payload routes follow their domain hierarchy. Direct lifecycle
-events invoke the exact route and then `*`; registering `*` therefore sees
-both business and lifecycle events. Unknown protocol values remain available
-to handlers, while opt-in diagnostic route/message fields use closed
-`*.other` / `other` buckets.
+	// 收事件：handler 注册一次，Webhook 与 WebSocket 两种接收方式共用。
+	// 只打印分类字段；消息正文不要写进日志。
+	if err := client.Bot.Events.On("private.text", func(ctx context.Context, event events.Event) error {
+		log.Println("event received", event.Type, event.MessageType)
+		return nil
+	}); err != nil {
+		log.Fatal(err)
+	}
 
-Handlers run in registration order. `Once` removes a handler before its first
-invocation, and `Off` accepts the original handler value. One handler failure
-is reported through the configured safe error hook and does not prevent later
-handlers from running. See [spec/realtime.md](spec/realtime.md) for the complete
-route matrix.
+	// 建立接收链路：NewSession 只组装会话，Connect 才真正连接并自动注册回调。
+	session, err := client.Bot.WebSocket.NewSession(websocket.SessionOptions{})
+	if err != nil { log.Fatal(err) }
+	if err := session.Connect(ctx); err != nil { log.Fatal(err) }
+	defer session.Disconnect(context.Background())
 
-### Webhook mode
-
-Create a framework-neutral receiver and translate its stable response into
-your HTTP framework's response type:
-
-```go
-import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
-
-receiver, err := client.Bot.Webhook.NewReceiver(webhook.Options{
-    CheckToken:     "your-check-token",
-    EncodingAESKey: "your-aes-key",
-})
-if err != nil {
-    return err
-}
-
-response := receiver.Handle(ctx, webhook.Request{
-    Method:  request.Method,
-    Query:   request.URL.Query(),
-    Headers: request.Header.Clone(),
-    Body:    rawRequestBody,
-})
-```
-
-The body must be the exact bytes received before a framework parses it. The
-receiver verifies challenge signatures, decrypts private/group callbacks,
-deduplicates events, and dispatches accepted payloads. Its defaults are a
-20 MiB body limit, five-minute challenge tolerance, and a five-minute/1000
-entry dedupe window.
-
-Registering Webhook delivery uses the Client's existing authenticated
-transport and requires an absolute HTTPS URL:
-
-```go
-_, err = client.Bot.Webhook.Register(ctx, webhook.Registration{
-    CallbackURL:    "https://example.test/infoflow/events",
-    Token:          "your-check-token",
-    EncodingAESKey: "your-aes-key",
-})
-```
-
-Registration switches the platform callback configuration to Webhook mode; it
-sends `receiveMsgState: 1` and deliberately omits `enWebSocket`.
-
-For a one-time callback configuration update without creating a Webhook
-receiver, use the robot facade. Only supplied fields are sent:
-
-```go
-_, err = client.Bot.Robot.UpdateCallbackURL(ctx, robot.CallbackUpdateRequest{
-    CallbackURL:     "https://example.test/infoflow/events",
-    Token:           "temporary-check-token",
-    ReceiveMsgState: 1,
-})
-```
-
-### WebSocket mode
-
-`NewSession` validates configuration without network I/O. `Connect` performs
-endpoint allocation and the WebSocket handshake:
-
-```go
-import infows "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
-
-session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{})
-if err != nil {
-    return err
-}
-if err := session.Connect(ctx); err != nil {
-    return err
-}
-defer session.Disconnect(context.Background())
-
-if err := session.SendData(ctx, map[string]any{"type": "example"}); err != nil {
-    return err
+	// 发消息：token 由 SDK 自动获取并刷新。
+	result, err := client.Bot.IM.Message.SendToUser(ctx, "zhangsan", "Hello!")
+	if err != nil { log.Fatal(err) }
+	log.Println(result.MessageKey)
 }
 ```
 
-A session exposes `disconnected`, `connecting`, `connected`, and
-`reconnecting` through `State()`. It sends an immediate business ping, follows
-the Phase-1 server heartbeat/reconnect policy, dispatches DATA events on the
-shared dispatcher, and ACKs an event after callback submission is accepted;
-ACK does not wait for handler completion. Queue rejection means no ACK.
-Connection/transport failures also dispatch a secret-safe `error` lifecycle
-event through `client.Bot.Events`.
+Webhook 模式不建 session：用 `client.Bot.Webhook.NewReceiver` 创建 receiver，把框架解析前的原始请求体交给 `receiver.Handle`。
 
-`AutoAck` and `AutoRegister` default to true. They are pointers so an explicit
-false remains distinguishable from an omitted value:
+`Config` 的必填字段只有 `AppKey` 和 `AppSecret`；`BaseURL` 默认 `https://api.im.baidu.com/api/v1`，
+连接超时 10 秒、请求超时 30 秒、token 提前 60 秒刷新，L1 消息发送不自动重试；注入
+`HTTPClient` 时其 transport、proxy、TLS 由调用方负责。
 
-```go
-disabled := false
-session, err := client.Bot.WebSocket.NewSession(infows.SessionOptions{
-    AutoAck:      &disabled,
-    AutoRegister: &disabled,
-})
-```
+## 常用能力
 
-The first successful connection schedules at most one automatic callback-mode
-registration attempt for the lifetime of that Session. Registration failure
-is observable but is not retried and does not disconnect the session.
-Concurrent `Connect` calls coalesce onto one attempt. Passive loss and every
-writer I/O failure enter one reconnect loop that allocates a fresh endpoint;
-manual `Disconnect` cancels in-flight connect/reconnect work. A later explicit
-`Connect` starts a new connection lifecycle.
+| 能力 | 方法全路径 | 示例文件 |
+|-|-|-|
+| 发文本（用户 / 群） | `client.Bot.IM.Message.SendToUser` / `.SendToGroup` | [API_REFERENCE.md](docs/API_REFERENCE.md)「SendToUser」 |
+| 发结构化消息（图片、Markdown、富文本、图文） | `client.Bot.IM.Message.SendUserMessage` / `.SendGroupMessage` | [API_REFERENCE.md](docs/API_REFERENCE.md)「SendUserMessage」 |
+| 读群消息、单条消息 | `client.Bot.IM.Message.ListGroupMessages` / `.GetMessage` | [API_REFERENCE.md](docs/API_REFERENCE.md)「ListGroupMessages」 |
+| 消息管理（撤回、置顶、表情、语音转写） | `client.Bot.IM.Message.RevokeGroupMessage` / `.SetGroupMessagePin` / `.TranscribeVoiceMessage` | [API_REFERENCE.md](docs/API_REFERENCE.md)「RevokeUserMessage、RevokeGroupMessage、SetGroupMessagePin」 |
+| 文件上传与下载 | `client.Bot.IM.File.Upload` / `.GetURL` / `.Download` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot IM：文件（File API）」 |
+| 流式卡片、气泡工作卡片 | `client.Bot.IM.Message.NewStreamingCardSession` / `.RenderBubbleWorkflowCard` | [API_REFERENCE.md](docs/API_REFERENCE.md)「StreamingCardSession（推荐生命周期封装）」 |
+| 机器人日历与会议 | `client.Bot.Calendar.CreateEvent` / `client.Bot.Meeting.CallMeeting` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot Calendar / Meeting」 |
+| 事件分发、实时接收 | `client.Bot.Events.On` / `client.Bot.Webhook.NewReceiver` / `client.Bot.WebSocket.NewSession` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot Events：事件分发」 |
 
-`client.Bot.WebSocket.Register(ctx, token)` is the synchronous form of the same
-mode switch. The token must be a securely generated 32-character lowercase
-hex value. Use it with `AutoRegister: &disabled` when registration and later
-callback restoration must have an explicit order, as in operational smoke or
-migration tooling. Endpoint allocation and both callback registration modes
-reject all HTTP redirects; sensitive POST bodies are never replayed to a
-redirect target, and an injected HTTP client is not mutated.
+用户身份能力（`client.User.*`、`client.UserAuthorization`）与机器人消息总结
+（`client.Bot.MessageSummary`）见 [API_REFERENCE.md](docs/API_REFERENCE.md)「User API」「Bot 消息总结」。
 
-## Configuration
+本语言暂不支持：单聊 `file` 消息发送（本地拒绝）。实时侧不提供 HTTP 框架适配器、通用任意
+路由 client、内置 logger，也不自动恢复回调模式。
 
-`Config` defaults to:
+## 常见问题
 
-- base URL `https://api.im.baidu.com/api/v1`
-- connect timeout 10 seconds
-- request timeout 30 seconds
-- token refresh skew 60 seconds
-- no automatic retries for L1 message sends
+- **`NewClient` 返回 `invalid InfoFlow configuration for AppKey: must not be blank`**：
+  `AppKey`、`AppSecret` 不能为空白，这是本地校验，与网络无关。
+- **需要自己取 token 吗**：不需要。SDK 自动获取、缓存并提前 60 秒刷新 app token，并发安全。
+- **注册了 handler 却收不到事件**：确认注册的事件名与平台下发的事件类型匹配
+  （`private.text`、`group.text`、`*`），并确认平台回调配置已切到对应模式——Webhook 用
+  `client.Bot.Webhook.Register`；WebSocket 要 `NewSession` 后再调 `session.Connect(ctx)` 才连接并自动注册。
+  日志只打印 `event.Type`、`event.MessageType` 这类分类字段，正文（`event.Payload()` /
+  `event.RawPayload()`）、凭据与回调密钥都不要落日志。
+- **长连接模式下能收到工作卡交互回调事件吗**：能。工作卡交互回调事件在 WebSocket 与 Webhook
+  两种模式下都能收到；管理后台标注的「暂不支持工作卡消息」与工作卡交互回调事件无关。
+- **`go get` 报 404 或 `module lookup disabled by GOPROXY`**：`icode.baidu.com` 上的模块必须
+  绕过 proxy，检查 `GOPRIVATE=*.baidu.com`（或 `GONOPROXY`）是否生效。
 
-For Go-native optional durations, a zero duration means “not configured” and
-selects the default; a negative duration is invalid. `BaseURL` overrides the
-complete versioned base URL, which is useful with a local test server.
+## 文档地图
 
-When `HTTPClient` is nil, the SDK creates a client whose dialer uses
-`ConnectTimeout`. When an `HTTPClient` is injected, its transport, proxy, TLS,
-and connection timeout remain the caller's responsibility. The SDK still
-applies `RequestTimeout` as a per-request context deadline and never mutates
-the injected client.
-
-## Observability and proxy behavior
-
-L1 remains silent by design. Realtime diagnostics are opt-in through
-`Config.Realtime` and do not change L1 wire behavior:
-
-```go
-import "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
-
-client, err := infoflow.NewClient(infoflow.Config{
-    AppKey:    "your-app-key",
-    AppSecret: "your-original-app-secret",
-    Realtime: infoflow.RealtimeConfig{
-        Diagnostics: func(record events.Diagnostic) {
-            // Forward the closed, redacted record to your logger/metrics system.
-        },
-        OnError: func(runtimeErr events.RuntimeError) {
-            // Handle a safe category; no underlying payload-bearing error is exposed.
-        },
-    },
-})
-```
-
-Observer calls can originate concurrently from endpoint, session writer,
-callback, and Webhook paths. Implementations must therefore be concurrency
-safe and return quickly. Observer and error-hook panics are isolated. Records
-never contain credentials, tokens, Authorization values, endpoint URLs or
-query strings, callback secrets, raw frames, decrypted payloads, message
-content, headers, or underlying error strings.
-
-Typed L1 errors remain the safe diagnostic surface. Their `Error()` strings
-omit raw response bodies and sensitive request values. Raw response access is
-explicit and copying. The SDK clones Go's default transport when it creates an
-HTTP client, preserving language-default environment proxy selection; an
-injected `HTTPClient` keeps the caller's proxy policy unchanged.
-
-## Typed errors
-
-Errors work with the standard `errors.As` API:
-
-```go
-var businessErr *infoflow.BusinessError
-if errors.As(err, &businessErr) {
-    fmt.Printf("platform code: %s\n", businessErr.Code)
-}
-
-var httpErr *infoflow.HTTPError
-if errors.As(err, &httpErr) {
-    fmt.Printf("HTTP status: %d\n", httpErr.StatusCode)
-}
-```
-
-The exported L1 categories are `ConfigError`, `AuthError`, `HTTPError`,
-`BusinessError`, and `MalformedResponseError`. Realtime lifecycle failures use
-closed, secret-safe categories such as `websocket.SessionError` and
-`websocket.EndpointError`.
-
-## Real-service smoke
-
-Real-service smoke is owned and executed by the control plane
-(`open-api-spec`) through its unified smoke entry (`tools/run-smoke.sh`),
-`smoke.env` credentials, and owner-approved targets. The SDK repository
-contains no live-service smoke implementation; normal format, vet, test, and
-race commands never perform live requests.
-
-Realtime code and local conformance coverage are complete, but no live
-realtime smoke has been run for this commit. Remote or release readiness
-remains blocked until the coordinator verifies Webhook and then WebSocket
-routes under the selected restoration policy.
-
-## Current boundary
-
-The L1 message surface remains the owner-approved `narrower_surface` relative
-to the Node reference's full T2 send helpers. It accepts one string user
-identifier and text payloads while retaining local validation, generated group
-client message IDs, typed results, and defensive raw retention. Recipient
-collection normalization, rich text, Markdown, images, replies, AT/CMD variants,
-remain deferred.
-
-Calendar and meeting APIs are implemented and no longer deferred.
-`client.Bot.Calendar` (qyOpenApi) provides `CreateEvent`, `UpdateEvent`,
-`DeleteEvent`, `GetEvent`, and `GetFreeBusy` over the
-`/workflow/api/calendar/qyOpenApi/v1` routes; `client.Bot.Meeting` provides
-`CallMeeting`, `BatchInvite`, `JoinGroup`, `FetchASR`, `FetchAIGC`,
-`FetchAigcByEventId`, and `FetchLinkInfo`. A user-identity calendar/meeting
-facade is available via `client.User.Calendar` / `client.User.Meeting`.
-See `API_REFERENCE.md` for the full contract and the real-smoke sequence.
-
-Group message reads normalize `app_msg` / `work_card` content into a typed
-`im.WorkCardContent` exposing `cardId` and render transcript lines
-(`MessageItem.WorkCardTextLine`, `[工作卡片 cardId=<cardId>]` with a Beijing-time
-`[<time>] [msgId:<msgId>]` prefix and a `bot#<agentId>` label for robot
-senders). Other message content shapes remain exposed as raw `json.RawMessage`.
-
-File capabilities are no longer deferred. `client.Bot.IM.File` supports in-memory
-multipart BOS `Upload` (fixed `https://infoflow-open-gateway.baidu.com` gateway),
-temporary presigned `GetURL` (`GET /im/bos/getUrl`), chat-file download URLs
-(`GetDownloadURLPrivate` / `GetDownloadURLGroup` on
-`/open-file-service/file/get/download/url/*byFid`), and authenticated byte
-`Download` using the `x-openapi-gateway-identity` app-token header. The
-`StreamingCardSession` wrapper
-(`client.Bot.IM.Message.NewStreamingCardSession`) adds create → append →
-complete/fail lifecycle semantics over the raw streaming-card routes, and
-`client.Bot.IM.Message.RenderBubbleWorkflowCard` renders bubble workflow cards
-(`POST /robot/card/bubble-workflow-card/render`, B-bubble envelope) with the
-typed `client.Bot.Events.OnInteractionSubmit` interaction-submit event.
-
-T4 is additive and transport-neutral. It intentionally does not include an
-HTTP framework adapter, generic arbitrary-route client, built-in logger, or
-automatic callback-mode restoration. Applications own framework integration;
-the coordinated smoke/release workflow owns restoration or an explicit
-owner-approved final-mode waiver.
-
-## Validate
-
-Run all commands with `GOTOOLCHAIN=local` against both supported toolchains:
-
-```bash
-gofmt -l .
-go vet ./...
-go test ./...
-go test -race ./...
-```
-
-## Contributing
-
-Follow the repository's patch and quality checks before submitting changes.
-For Go conventions, see the [Baidu Go coding guide](https://ku.baidu-int.com/d/AD4lVjdO8PfAC6).
-
-The module's release channel — semver tag releases vs. beta pre-release tags, and how consumers pin them — is documented in [`docs/RELEASE.md`](docs/RELEASE.md).
+| 主题 | 文档 |
+|-|-|
+| 公开 API 面、请求与结果类型、完整示例 | [docs/API_REFERENCE.md](docs/API_REFERENCE.md) |
+| 发布渠道与版本固定、本地校验与 smoke 边界 | [docs/RELEASE.md](docs/RELEASE.md) / [docs/TESTING.md](docs/TESTING.md) |
+| 公开行为契约与运行时结构 | [CONTRACT.md](CONTRACT.md) / [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 变更历史与实时事件矩阵 | [CHANGELOG.md](CHANGELOG.md) / [spec/realtime.md](spec/realtime.md) |

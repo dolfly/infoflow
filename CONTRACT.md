@@ -34,8 +34,9 @@ recall, pin, emoji and voice-transcription operations through
 temporary image `downloadUrl`). Streaming-card methods accept and return raw
 JSON only: their field and envelope semantics are observed, not typed. List
 requests enforce the documented 24-hour and page-size bounds and reject a
-non-progressing page token. Unsupported single-chat `file` sends are rejected
-locally; file upload is not part of this SDK slice.
+non-progressing page token. Unsupported single-chat `file` message sends are
+rejected locally; BOS file upload IS part of this SDK slice through
+`client.Bot.IM.File` (`Upload`, `GetURL`, `Download`).
 
 The user ID and text MUST be non-blank. The group ID MUST be positive and its
 text non-blank. Group client message IDs are generated internally as positive

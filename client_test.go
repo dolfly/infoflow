@@ -250,27 +250,48 @@ func TestAccessChannelAppliesToTokenAndMessageRoutes(t *testing.T) {
 		}
 	}
 
-	// Default access channel is "sdk".
+	// Default access channel is "go_sdk" for blank and whitespace values.
 	run("")
-	// Custom access channel is used verbatim on every request.
+	run("   ")
+	// Explicit source prefixes normalize to "{prefix}_go_sdk", idempotently.
 	run("myapp")
+	run("myapp_go_sdk")
+	run("go_sdk")
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(tokenChannel) != 2 || len(messageChannel) != 2 {
+	if len(tokenChannel) != 5 || len(messageChannel) != 5 {
 		t.Fatalf("captured token=%v message=%v", tokenChannel, messageChannel)
 	}
-	if tokenChannel[0] != "sdk" {
-		t.Errorf("token request X-OP-ACCESS-CHANNEL = %q, want sdk", tokenChannel[0])
+	if tokenChannel[0] != "go_sdk" {
+		t.Errorf("token request X-OP-ACCESS-CHANNEL = %q, want go_sdk", tokenChannel[0])
 	}
-	if messageChannel[0] != "sdk" {
-		t.Errorf("message request X-OP-ACCESS-CHANNEL = %q, want sdk", messageChannel[0])
+	if messageChannel[0] != "go_sdk" {
+		t.Errorf("message request X-OP-ACCESS-CHANNEL = %q, want go_sdk", messageChannel[0])
 	}
-	if tokenChannel[1] != "myapp" {
-		t.Errorf("custom token request X-OP-ACCESS-CHANNEL = %q, want myapp", tokenChannel[1])
+	if tokenChannel[1] != "go_sdk" {
+		t.Errorf("whitespace token request X-OP-ACCESS-CHANNEL = %q, want go_sdk", tokenChannel[1])
 	}
-	if messageChannel[1] != "myapp" {
-		t.Errorf("custom message request X-OP-ACCESS-CHANNEL = %q, want myapp", messageChannel[1])
+	if messageChannel[1] != "go_sdk" {
+		t.Errorf("whitespace message request X-OP-ACCESS-CHANNEL = %q, want go_sdk", messageChannel[1])
+	}
+	if tokenChannel[2] != "myapp_go_sdk" {
+		t.Errorf("custom token request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", tokenChannel[2])
+	}
+	if messageChannel[2] != "myapp_go_sdk" {
+		t.Errorf("custom message request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", messageChannel[2])
+	}
+	if tokenChannel[3] != "myapp_go_sdk" {
+		t.Errorf("suffixed token request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", tokenChannel[3])
+	}
+	if messageChannel[3] != "myapp_go_sdk" {
+		t.Errorf("suffixed message request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", messageChannel[3])
+	}
+	if tokenChannel[4] != "go_sdk" {
+		t.Errorf("go_sdk token request X-OP-ACCESS-CHANNEL = %q, want go_sdk", tokenChannel[4])
+	}
+	if messageChannel[4] != "go_sdk" {
+		t.Errorf("go_sdk message request X-OP-ACCESS-CHANNEL = %q, want go_sdk", messageChannel[4])
 	}
 }
 
@@ -350,8 +371,8 @@ func TestSendToUserExactAuthPayloadAndRawCopy(t *testing.T) {
 			if got := r.Header.Get("LOGID"); got != "" {
 				t.Errorf("L1 message LOGID = %q, want absent", got)
 			}
-			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "sdk" {
-				t.Errorf("L1 message X-OP-ACCESS-CHANNEL = %q, want sdk", got)
+			if got := r.Header.Get("X-OP-ACCESS-CHANNEL"); got != "go_sdk" {
+				t.Errorf("L1 message X-OP-ACCESS-CHANNEL = %q, want go_sdk", got)
 			}
 			assertJSONEqual(t, readRequestBody(t, r), `{"touser":"zhangsan","msgtype":"text","text":{"content":"Hello!"}}`)
 			writeJSON(w, http.StatusOK, `{"code":"ok","data":{"errcode":0,"errmsg":"ok","msgkey":123,"invaliduser":"","future":{"kept":true}}}`)

@@ -257,7 +257,7 @@ func TestVoiceInteractionAndStreamingProtocols(t *testing.T) {
 		server := extendedServer(t, func(w http.ResponseWriter, r *http.Request) {
 			paths[r.URL.Path] = true
 			if strings.HasPrefix(r.URL.Path, "/api/v1/msg/") {
-				if r.Header.Get("LOGID") == "" || r.Header.Get("X-OP-ACCESS-CHANNEL") != "sdk" {
+				if r.Header.Get("LOGID") == "" || r.Header.Get("X-OP-ACCESS-CHANNEL") != "go_sdk" {
 					t.Fatalf("missing streaming headers: %#v", r.Header)
 				}
 				if _, err := strconv.ParseInt(r.Header.Get("LOGID"), 10, 64); err != nil {

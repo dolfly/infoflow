@@ -100,18 +100,21 @@ type JitterFunc func(max time.Duration) time.Duration
 // Boolean pointers distinguish an explicit false from the documented default
 // true for AutoAck and AutoRegister.
 type SessionOptions struct {
-	Gateway              string
-	EndpointTimeout      time.Duration
-	HTTPClient           *http.Client
-	Dispatcher           *events.Dispatcher
-	EndpointAllocator    EndpointAllocator
-	Dialer               Dialer
-	Registrar            Registrar
-	Scheduler            Scheduler
-	Observer             realtime.Observer
-	Diagnostics          realtime.DiagnosticHandler
-	OnError              realtime.ErrorHandler
-	ConnectDomain        string
+	Gateway           string
+	EndpointTimeout   time.Duration
+	HTTPClient        *http.Client
+	Dispatcher        *events.Dispatcher
+	EndpointAllocator EndpointAllocator
+	Dialer            Dialer
+	Registrar         Registrar
+	Scheduler         Scheduler
+	Observer          realtime.Observer
+	Diagnostics       realtime.DiagnosticHandler
+	OnError           realtime.ErrorHandler
+	ConnectDomain     string
+	// XSource is the source prefix sent in the WS handshake X-Source header.
+	// When blank it defaults to "go_sdk"; explicit values normalize to
+	// "{prefix}_go_sdk" (idempotent when already suffixed).
 	XSource              string
 	ConnectTimeout       time.Duration
 	WriteTimeout         time.Duration
@@ -379,12 +382,9 @@ func normalizeSessionOptions(options SessionOptions) (sessionConfig, error) {
 	if connectDomain != "" && !validConnectDomain(connectDomain) {
 		return sessionConfig{}, errors.New("websocket ConnectDomain must be a domain or domain:port")
 	}
-	xSource := options.XSource
-	if xSource == "" {
-		xSource = "other"
-	}
-	if strings.TrimSpace(xSource) != xSource || xSource == "" || strings.ContainsAny(xSource, "\r\n") {
-		return sessionConfig{}, errors.New("websocket XSource must not be blank or contain newlines")
+	xSource := normalizeSourceID(options.XSource)
+	if strings.ContainsAny(xSource, "\r\n") {
+		return sessionConfig{}, errors.New("websocket XSource must not contain newlines")
 	}
 	connectTimeout := options.ConnectTimeout
 	if connectTimeout == 0 {
@@ -440,6 +440,20 @@ func normalizeSessionOptions(options SessionOptions) (sessionConfig, error) {
 		autoAck: autoAck, autoRegister: autoRegister, autoRegisterDelay: autoRegisterDelay,
 		queues: queues, jitter: jitter, callbackToken: callbackToken, now: now,
 	}, nil
+}
+
+// normalizeSourceID turns a user-supplied source prefix into the wire value:
+// blank becomes the default "go_sdk", explicit prefixes get the "_go_sdk"
+// suffix, and values that already carry the suffix are kept unchanged.
+func normalizeSourceID(value string) string {
+	id := strings.TrimSpace(value)
+	if id == "" {
+		return "go_sdk"
+	}
+	if id != "go_sdk" && !strings.HasSuffix(id, "_go_sdk") {
+		id += "_go_sdk"
+	}
+	return id
 }
 
 func secureJitter(max time.Duration) time.Duration {

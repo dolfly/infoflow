@@ -720,7 +720,7 @@ func TestSessionConnectDomainEnvironmentAndStaleRegistrationTimer(t *testing.T) 
 	})
 	attempt := connectFixture(t, session, dialer)
 	if attempt.url != "wss://env-connect.example.test:9443/ws?connection_id=one" ||
-		attempt.options.Header.Get("X-Source") != "other" || !attempt.options.CompressionDisabled {
+		attempt.options.Header.Get("X-Source") != "go_sdk" || !attempt.options.CompressionDisabled {
 		t.Fatalf("phase2 attempt = %#v", attempt)
 	}
 	eventually(t, func() bool { return scheduler.nextActive(time.Second) != nil }, "registration timer")
