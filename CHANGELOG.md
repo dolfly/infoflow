@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Default `X-OP-ACCESS-CHANNEL` value changes from `sdk` to `go_sdk` when
-  `Config.AccessChannel` is blank (empty or whitespace). Explicit values are
-  still sent verbatim on every request; the WS `X-Source` default (`other`)
-  is unchanged.
+- Unified source identifiers: the HTTP `X-OP-ACCESS-CHANNEL` header and the
+  WS handshake `X-Source` header both default to `go_sdk` when unset (empty or
+  whitespace). Explicit values are treated as a source prefix and normalized
+  to `{prefix}_go_sdk`; values that already carry the suffix (including the
+  default `go_sdk`) are kept unchanged — no `go_sdk_go_sdk`.
 
 - Breaking: `im.SidebarRequest.AutoOpen` / `CustomSidebar` change from `int` to
   `*int` (`json:"...,omitempty"`). `nil` means "do not change" and the field is

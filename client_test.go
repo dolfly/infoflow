@@ -253,12 +253,14 @@ func TestAccessChannelAppliesToTokenAndMessageRoutes(t *testing.T) {
 	// Default access channel is "go_sdk" for blank and whitespace values.
 	run("")
 	run("   ")
-	// Custom access channel is used verbatim on every request.
+	// Explicit source prefixes normalize to "{prefix}_go_sdk", idempotently.
 	run("myapp")
+	run("myapp_go_sdk")
+	run("go_sdk")
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(tokenChannel) != 3 || len(messageChannel) != 3 {
+	if len(tokenChannel) != 5 || len(messageChannel) != 5 {
 		t.Fatalf("captured token=%v message=%v", tokenChannel, messageChannel)
 	}
 	if tokenChannel[0] != "go_sdk" {
@@ -273,11 +275,23 @@ func TestAccessChannelAppliesToTokenAndMessageRoutes(t *testing.T) {
 	if messageChannel[1] != "go_sdk" {
 		t.Errorf("whitespace message request X-OP-ACCESS-CHANNEL = %q, want go_sdk", messageChannel[1])
 	}
-	if tokenChannel[2] != "myapp" {
-		t.Errorf("custom token request X-OP-ACCESS-CHANNEL = %q, want myapp", tokenChannel[2])
+	if tokenChannel[2] != "myapp_go_sdk" {
+		t.Errorf("custom token request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", tokenChannel[2])
 	}
-	if messageChannel[2] != "myapp" {
-		t.Errorf("custom message request X-OP-ACCESS-CHANNEL = %q, want myapp", messageChannel[2])
+	if messageChannel[2] != "myapp_go_sdk" {
+		t.Errorf("custom message request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", messageChannel[2])
+	}
+	if tokenChannel[3] != "myapp_go_sdk" {
+		t.Errorf("suffixed token request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", tokenChannel[3])
+	}
+	if messageChannel[3] != "myapp_go_sdk" {
+		t.Errorf("suffixed message request X-OP-ACCESS-CHANNEL = %q, want myapp_go_sdk", messageChannel[3])
+	}
+	if tokenChannel[4] != "go_sdk" {
+		t.Errorf("go_sdk token request X-OP-ACCESS-CHANNEL = %q, want go_sdk", tokenChannel[4])
+	}
+	if messageChannel[4] != "go_sdk" {
+		t.Errorf("go_sdk message request X-OP-ACCESS-CHANNEL = %q, want go_sdk", messageChannel[4])
 	}
 }
 

@@ -160,7 +160,7 @@ func TestSessionConnectPhase2AndImmediatePing(t *testing.T) {
 		t.Fatalf("state = %s", session.State())
 	}
 	if dialer.url != "wss://override.example.test:9443/ws?connection_id=private-connection-id" ||
-		dialer.options.Header.Get("X-Source") != "go-sdk-test" || !dialer.options.CompressionDisabled {
+		dialer.options.Header.Get("X-Source") != "go-sdk-test_go_sdk" || !dialer.options.CompressionDisabled {
 		t.Fatalf("dial URL/options = %q %#v", dialer.url, dialer.options)
 	}
 	deadline := time.Now().Add(time.Second)

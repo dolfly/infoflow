@@ -10,8 +10,10 @@ func TestNormalizeConfigAccessChannelDefault(t *testing.T) {
 	}{
 		{name: "blank", value: "", want: "go_sdk"},
 		{name: "whitespace", value: " \t ", want: "go_sdk"},
-		{name: "explicit verbatim", value: "myapp", want: "myapp"},
-		{name: "explicit trimmed", value: "  myapp  ", want: "myapp"},
+		{name: "explicit prefix", value: "myapp", want: "myapp_go_sdk"},
+		{name: "explicit prefix trimmed", value: "  myapp  ", want: "myapp_go_sdk"},
+		{name: "already suffixed idempotent", value: "myapp_go_sdk", want: "myapp_go_sdk"},
+		{name: "default value idempotent", value: "go_sdk", want: "go_sdk"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{AppKey: fixtureAppKey, AppSecret: fixtureSecret, AccessChannel: tc.value}

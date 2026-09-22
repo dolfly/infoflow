@@ -30,9 +30,10 @@ type Config struct {
 	AppKey    string
 	AppSecret string
 	BaseURL   string
-	// AccessChannel is the value sent in the X-OP-ACCESS-CHANNEL header on
-	// every HTTP request (including the app token request). When blank it
-	// defaults to "go_sdk".
+	// AccessChannel is the source prefix sent in the X-OP-ACCESS-CHANNEL
+	// header on every HTTP request (including the app token request). When
+	// blank it defaults to "go_sdk"; explicit values normalize to
+	// "{prefix}_go_sdk" (idempotent when already suffixed).
 	AccessChannel    string
 	ConnectTimeout   time.Duration
 	RequestTimeout   time.Duration
@@ -137,6 +138,8 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 	accessChannel := strings.TrimSpace(cfg.AccessChannel)
 	if accessChannel == "" {
 		accessChannel = "go_sdk"
+	} else if accessChannel != "go_sdk" && !strings.HasSuffix(accessChannel, "_go_sdk") {
+		accessChannel += "_go_sdk"
 	}
 
 	return runtimeConfig{
