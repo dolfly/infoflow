@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Default `X-OP-ACCESS-CHANNEL` value changes from `sdk` to `go_sdk` when
+  `Config.AccessChannel` is blank (empty or whitespace). Explicit values are
+  still sent verbatim on every request; the WS `X-Source` default (`other`)
+  is unchanged.
+
 - Breaking: `im.SidebarRequest.AutoOpen` / `CustomSidebar` change from `int` to
   `*int` (`json:"...,omitempty"`). `nil` means "do not change" and the field is
   omitted from the request body; pass explicit 0/1 values via the new

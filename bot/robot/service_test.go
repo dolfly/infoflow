@@ -26,7 +26,7 @@ func TestGetUserFollowStatusMatchesNodeRequestAndNormalizesResponse(t *testing.T
 			if !regexp.MustCompile(`^[0-9]+$`).MatchString(r.Header.Get("LOGID")) {
 				t.Fatalf("LOGID = %q", r.Header.Get("LOGID"))
 			}
-			if r.Header.Get("X-OP-ACCESS-CHANNEL") != "sdk" {
+			if r.Header.Get("X-OP-ACCESS-CHANNEL") != "go_sdk" {
 				t.Fatalf("X-OP-ACCESS-CHANNEL = %q", r.Header.Get("X-OP-ACCESS-CHANNEL"))
 			}
 			if r.Header.Get("Authorization") != "Bearer-fixture" {

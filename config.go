@@ -32,7 +32,7 @@ type Config struct {
 	BaseURL   string
 	// AccessChannel is the value sent in the X-OP-ACCESS-CHANNEL header on
 	// every HTTP request (including the app token request). When blank it
-	// defaults to "sdk".
+	// defaults to "go_sdk".
 	AccessChannel    string
 	ConnectTimeout   time.Duration
 	RequestTimeout   time.Duration
@@ -136,7 +136,7 @@ func normalizeConfig(cfg Config) (runtimeConfig, error) {
 	}
 	accessChannel := strings.TrimSpace(cfg.AccessChannel)
 	if accessChannel == "" {
-		accessChannel = "sdk"
+		accessChannel = "go_sdk"
 	}
 
 	return runtimeConfig{

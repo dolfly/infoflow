@@ -117,7 +117,7 @@ call `POST /imRobot/updateReCallUrl` with:
 ```
 
 The request omits `enWebSocket`, uses a numeric `LOGID`, and sends
-`X-OP-ACCESS-CHANNEL: sdk`. Registration switches platform callback delivery
+`X-OP-ACCESS-CHANNEL: go_sdk`. Registration switches platform callback delivery
 to Webhook mode; applications/coordinators are responsible for intentional
 mode changes and restoration.
 
