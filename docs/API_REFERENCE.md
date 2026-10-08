@@ -297,9 +297,13 @@ app access token 拉取文件字节。上传与 getUrl 固定走 BOS 网关
 | `GetDownloadURLGroup` | `GetDownloadURLGroup(ctx context.Context, options im.FileDownloadURLOptions) (im.FileDownloadURLResult, error)` | `POST /open-file-service/file/get/download/url/byFid` |
 | `Download` | `Download(ctx context.Context, options im.DownloadFileOptions) (im.DownloadFileResult, error)` | 先解析下载 URL，再以 `x-openapi-gateway-identity: Bearer-<token>` 拉取字节 |
 
-- `Upload`：`File []byte` 必填；`FileName` 必填且不能含回车换行；`ObjectKey` 可选
-  （会原样写入 multipart 字段，不添加额外前缀）；`ExpirationSeconds` 为 1–86400，
-  默认 3600。上传成功后 SDK 自动调用 `GetURL` 拿短期 presigned URL 一起返回。
+- `Upload`：`File []byte` 必填；`FileName` 必填且不能含回车换行，且不得含 `/`；
+  `ObjectKey` 可选，提供时原样写入 multipart 字段（不添加额外前缀）；未提供时由 SDK
+  生成 `sdk-uploads/{yyyyMMdd}/{uuid}{ext}`（`ext` 仅在 `FileName` 以
+  `\.[A-Za-z0-9]{1,8}$` 结尾时安全提取，否则省略），并**始终**写入 multipart 的
+  `objectKey` 字段；提供的 key 必须满足 `^[A-Za-z0-9._/-]+$`，不能以 `/` 开头、
+  不能含 `//` 或 `..`，长度 ≤ 1024；`ExpirationSeconds` 为 1–86400，默认 3600。
+  上传成功后 SDK 自动调用 `GetURL` 拿短期 presigned URL 一起返回。
   **上传后取 URL 失败不会重新上传**：返回 `*im.UploadURLRecoveryError`，其 `ObjectKey`
   字段携带已上传的 object key，调用方可据此恢复。上传是写请求，传输层不自动重试。
 - `GetURL`：`ObjectKey` 必填；`ExpirationSeconds` 同上；可选
@@ -665,7 +669,7 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 
 | 类型 | 字段（Go 类型；必填/约束） | JSON/query 字段 |
 |-|-|-|
-| `UploadFileOptions` | `File []byte`（必填，非空）；`FileName string`（必填，不能含 `\r`/`\n`）；`ObjectKey string`（可选）；`ExpirationSeconds int`（1–86400，0 表示默认 3600） | multipart 字段 `file`（filename=`FileName`）、可选 `objectKey` |
+| `UploadFileOptions` | `File []byte`（必填，非空）；`FileName string`（必填，不能含 `\r`/`\n`，且不得含 `/`）；`ObjectKey string`（可选，缺省时 SDK 生成 `sdk-uploads/{yyyyMMdd}/{uuid}{ext}`；提供时须满足 `^[A-Za-z0-9._/-]+$`，不能以 `/` 开头、不能含 `//` 或 `..`，长度 ≤ 1024）；`ExpirationSeconds int`（1–86400，0 表示默认 3600） | multipart 字段 `file`（filename=`FileName`）与 `objectKey`（**始终发送**） |
 | `UploadFileResult` | `ObjectKey string`（`data.object_key`，必有）；`ETag string`（`data.e_tag`，可选）；`URL string`（上传后 getUrl 得到的短期 URL）；`ExpirationSeconds int` | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |
 | `BosFileURLOptions` | `ObjectKey string`（必填，非空白）；`ExpirationSeconds int`（1–86400）；`ResponseContentDisposition string`（可选） | query `objectKey`、`expirationSeconds`、`responseContentDisposition` |
 | `BosFileURLResult` | `ObjectKey string`；`URL string`（`data.url`，必有）；`ExpirationSeconds int`（`data.expiration_seconds`，缺省用请求值） | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |

@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +134,111 @@ func TestFileUploadRecoveryErrorCarriesObjectKey(t *testing.T) {
 	}
 }
 
+func TestFileUploadGeneratesASCIIDefaultObjectKey(t *testing.T) {
+	var contentType string
+	var uploadBody []byte
+	service := newFileTestService(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/im/bos/upload":
+				contentType = r.Header.Get("Content-Type")
+				uploadBody = testkit.ReadRequestBody(t, r)
+				testkit.WriteJSON(w, http.StatusOK, `{"code":200,"data":{"object_key":"obj-1","e_tag":"etag-1"}}`)
+			case "/im/bos/getUrl":
+				if got := r.URL.Query().Get("objectKey"); got != "obj-1" {
+					t.Fatalf("getUrl objectKey = %q", got)
+				}
+				testkit.WriteJSON(w, http.StatusOK, `{"code":200,"data":{"url":"https://presigned.example/obj-1"}}`)
+			default:
+				t.Fatalf("unexpected bos route %s %s", r.Method, r.URL.Path)
+			}
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			t.Fatalf("unexpected main route %s %s", r.Method, r.URL.Path)
+		},
+	)
+
+	_, err := service.Upload(context.Background(), UploadFileOptions{
+		File:     []byte("hi"),
+		FileName: "中文文件名.pdf",
+	})
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	parts := readMultipartBody(t, uploadBody, contentType)
+	key := parts["objectKey"]
+	if key == "" {
+		t.Fatal("multipart objectKey field is missing")
+	}
+	pattern := regexp.MustCompile(`^sdk-uploads/\d{8}/[0-9a-f]{32}(\.[A-Za-z0-9]{1,8})?$`)
+	if !pattern.MatchString(key) {
+		t.Fatalf("generated objectKey = %q, want sdk-uploads/{yyyyMMdd}/{uuid}{ext}", key)
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] > 127 {
+			t.Fatalf("generated objectKey %q contains a non-ASCII byte", key)
+		}
+	}
+	if !strings.HasSuffix(key, ".pdf") {
+		t.Fatalf("generated objectKey = %q, want a .pdf extension", key)
+	}
+}
+
+func TestFileUploadRejectsInvalidObjectKey(t *testing.T) {
+	service := newFileTestService(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			t.Fatalf("unexpected bos request %s %s", r.Method, r.URL.Path)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			t.Fatalf("unexpected main request %s %s", r.Method, r.URL.Path)
+		},
+	)
+	cases := map[string]string{
+		"chinese":        "文件.pdf",
+		"space":          "dir/my file.txt",
+		"leading-slash":  "/obj-1",
+		"double-slash":   "dir//obj-1",
+		"parent-segment": "dir/../obj-1",
+		"trailing-slash": "dir/",
+		"too-long":       strings.Repeat("a", 1025),
+	}
+	for name, key := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := service.Upload(context.Background(), UploadFileOptions{
+				File: []byte("x"), FileName: "x.txt", ObjectKey: key,
+			})
+			if err == nil {
+				t.Fatalf("Upload() objectKey %q error = nil, want parameter error", key)
+			}
+			var config *sdkerrors.ConfigError
+			if !errors.As(err, &config) {
+				t.Fatalf("Upload() objectKey %q error = %T %v, want *ConfigError", key, err, err)
+			}
+		})
+	}
+}
+
+func TestFileUploadRejectsFileNameWithSlash(t *testing.T) {
+	service := newFileTestService(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			t.Fatalf("unexpected bos request %s %s", r.Method, r.URL.Path)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			t.Fatalf("unexpected main request %s %s", r.Method, r.URL.Path)
+		},
+	)
+	_, err := service.Upload(context.Background(), UploadFileOptions{
+		File: []byte("x"), FileName: "dir/x.txt",
+	})
+	if err == nil {
+		t.Fatal("Upload() fileName with slash error = nil, want parameter error")
+	}
+	var config *sdkerrors.ConfigError
+	if !errors.As(err, &config) {
+		t.Fatalf("Upload() error = %T %v, want *ConfigError", err, err)
+	}
+}
+
 func TestFileGetURLQueryShapeAndExpiration(t *testing.T) {
 	service := newFileTestService(t,
 		func(w http.ResponseWriter, r *http.Request) {
@@ -187,6 +293,35 @@ func TestFileGetURLRedactsSensitiveResponse(t *testing.T) {
 	}
 	if len(target.RawResponse()) != 0 {
 		t.Fatal("MalformedResponseError.RawResponse() leaks sensitive URL")
+	}
+}
+
+func TestFileGetURLBusinessErrorExposesPlatformMessage(t *testing.T) {
+	for _, field := range []string{"message", "msg", "errmsg"} {
+		t.Run(field, func(t *testing.T) {
+			service := newFileTestService(t,
+				func(w http.ResponseWriter, r *http.Request) {
+					testkit.WriteJSON(w, http.StatusOK, `{"code":40001,"`+field+`":"非法objectKey"}`)
+				},
+				func(w http.ResponseWriter, r *http.Request) {
+					t.Fatalf("unexpected main route %s %s", r.Method, r.URL.Path)
+				},
+			)
+			_, err := service.GetURL(context.Background(), BosFileURLOptions{ObjectKey: "obj-1", ExpirationSeconds: 60})
+			if err == nil {
+				t.Fatal("GetURL() error = nil, want business error")
+			}
+			var business *sdkerrors.BusinessError
+			if !errors.As(err, &business) {
+				t.Fatalf("GetURL() error = %T %v, want *BusinessError", err, err)
+			}
+			if business.Code != "40001" {
+				t.Fatalf("business.Code = %q, want 40001", business.Code)
+			}
+			if business.Message != "非法objectKey" {
+				t.Fatalf("business.Message = %q, want 非法objectKey", business.Message)
+			}
+		})
 	}
 }
 
