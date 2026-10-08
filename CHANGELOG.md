@@ -19,6 +19,17 @@
   error envelope, so callers can read `business.Code` (`40001`) together with
   the platform message.
 
+- Add `client.Bot.IM.Message.SendGroupMarkdownWithMentions` and the pure
+  `BuildGroupMarkdownMentionBody` helper for Markdown group messages with
+  @-mentions. For each requested user/robot target whose literal `@<id>` is
+  missing from the Markdown, the helper appends it to the content (already
+  present targets stay in place), preserves list order without
+  de-duplication, and emits the `AT` block(s) before the `MD` block.
+  `atall=true` short-circuits and ignores the user/robot lists. The sender
+  requires a non-blank Markdown, enforces ≤50 users and ≤10 robots, and
+  rejects a `SelfAgentID` that appears in `AtAgentIDs` (the platform forbids
+  @ self). Additive: `SendGroupMessage`, `validGroupBody`, and all existing
+  wire behavior are unchanged.
 - Unified source identifiers: the HTTP `X-OP-ACCESS-CHANNEL` header and the
   WS handshake `X-Source` header both default to `go_sdk` when unset (empty or
   whitespace). Explicit values are treated as a source prefix and normalized

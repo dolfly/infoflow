@@ -88,6 +88,23 @@ r, err := client.Bot.IM.Message.SendGroupMessage(ctx, im.SendGroupMessageRequest
 })
 ```
 
+### SendGroupMarkdownWithMentions
+
+- 用途：向群发送 Markdown 消息并对缺失的 @ 目标做匹配注入（@用户、@机器人、@全体），可携带回复。纯函数 `BuildGroupMarkdownMentionBody(markdown string, m im.GroupMarkdownMention) (string, []im.GroupBody)` 返回匹配注入后的 content 与 body（AT 块在前、MD 块在后），也可直接用于构造 `SendGroupMessageRequest`。
+- 签名：`SendGroupMarkdownWithMentions(ctx context.Context, request im.SendGroupMarkdownMentionRequest) (im.SendToGroupResult, error)`。
+- 参数：`GroupID`、非空 `Markdown` 必填；`Mentions.AtAll` 为 true 时 @ 全体并短路忽略用户/机器人名单；否则 `AtUserIDs`（≤50）与 `AtAgentIDs`（≤10）中字面量 `@<id>` 未出现在 Markdown 的目标按序补到内容末尾（已出现的保留原位，名单不去重、保序）。`SelfAgentID` 命中 `AtAgentIDs` 时拒绝（平台禁止 @ 自身）。`Reply`、`ClientMessageID` 可选，语义同 `SendGroupMessage`。
+- 请求：`POST /robot/msg/groupmsgsend`，`msgtype` 为 `MD`；body 为 AT 块（如需）在前、MD 块在后。例如 `{"message":{"header":{"toid":1001,"totype":"GROUP","msgtype":"MD","clientmsgid":1,"role":"robot"},"body":[{"type":"AT","atuserids":["zhangsan"]},{"type":"MD","content":"hi @zhangsan"}]}}`。
+- 返回：`SendToGroupResult`，典型响应同 `SendToGroup`。
+- 错误：Markdown 为空、名单超限或 `SelfAgentID` 命中自身为 `ConfigError`；底层 `SendGroupMessage` 的校验（含 MD 最多 2048 字）不通过同样为 `ConfigError`。
+
+```go
+r, err := client.Bot.IM.Message.SendGroupMarkdownWithMentions(ctx, im.SendGroupMarkdownMentionRequest{
+	GroupID:  1001,
+	Markdown: "大家好",
+	Mentions: im.GroupMarkdownMention{AtUserIDs: []string{"zhangsan", "lisi"}, AtAgentIDs: []int64{2712}},
+})
+```
+
 ### SendInteractionMessage
 
 - 用途：向群发送交互消息，支持文本、图片、Markdown、链接、@和原始 JSON panel。
@@ -645,6 +662,10 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 `GroupBody` 字段为：`Type string`（必填，`TEXT`/`IMAGE`/`MD`/`LINK`/`AT`/`CMD`，JSON `type`）；`Content string`（TEXT/IMAGE/MD 时必填，`content`）；`Href string`（LINK 时必填，`href`）；`Label string`（可选，`label`）；`AtAll bool`（AT 可选，`atall`）；`AtUserIDs []string`（AT 可选，`atuserids`，最多 50）；`AtAgentIDs []int64`（AT 可选，`atagentids`，最多 10）；`CommandName string`（CMD 必填，`commandname`）；`TargetAgentID int64`（CMD 必填且大于 0，`targetAgentId`）。TEXT 最多 2000 个 Unicode 字符，MD 最多 2048 个。`GroupReply` 字段为 `MessageID string`（`messageid`）、`Preview string`（`preview`）、`IMID string`（`imid`）、`ReplyType string`（可选，`replytype`）。
 
 `SendToUserResult` 字段为 `MessageKey int64`（成功响应 `data.msgkey`，必有）和 `InvalidUser string`（失败用户标识，`data.invaliduser`，可为空）；`SendToGroupResult` 字段为 `MessageID int64`（`data.messageid`）、`MessageSequenceID int64`（`data.msgseqid`）、`CreatedAtMillis int64`（`data.ctime`），三者均要求成功响应存在。结果还提供 `RawJSON() json.RawMessage`，返回完整响应的防御性拷贝。
+
+#### `im.GroupMarkdownMention` 与 `im.SendGroupMarkdownMentionRequest`
+
+`GroupMarkdownMention` 字段为：`AtAll bool`（true 时 @ 全体并短路，用户/机器人名单被忽略）；`AtUserIDs []string`（@ 用户 ID 列表，最多 50）；`AtAgentIDs []int64`（@ 机器人 agentId 列表，最多 10）。`SendGroupMarkdownMentionRequest` 字段为：`GroupID int64`（必填且大于 0，`message.header.toid`）；`Markdown string`（必填非空白，`message.body` 的 MD 块 content，最多 2048 字）；`Mentions im.GroupMarkdownMention`（@ 目标，由 `BuildGroupMarkdownMentionBody` 注入）；`SelfAgentID int64`（当前机器人 agentId，命中 `AtAgentIDs` 时拒绝，0 表示未提供）；`Reply *im.GroupReply`（可选，`message.reply`）；`ClientMessageID int64`（可选，0 由 SDK 生成，`message.header.clientmsgid`）。
 
 #### 其他 `im.MessageService` 请求与结果
 
