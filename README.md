@@ -133,6 +133,12 @@ Webhook 模式不建 session：用 `client.Bot.Webhook.NewReceiver` 创建 recei
 用户身份能力（`client.User.*`、`client.UserAuthorization`）与机器人消息总结
 （`client.Bot.MessageSummary`）见 [API_REFERENCE.md](docs/API_REFERENCE.md)「User API」「Bot 消息总结」。
 
+AI 动态卡当前只提供纯基础层 `bot/dynamiccard`：内容与组件模型、`DecodeResponse`
+响应判定、`DynamicCardError` 错误模型、`ValidateContent` 本地预检和 19 位 `ID`
+类型。`client.Bot` 还没有动态卡能力入口，发送 / 流式 / 更新 / 回执
+（`Send` / `CreateStream` / `Update` / `Ack`）由后续交付单元补齐；见
+[API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡基础层」。
+
 本语言暂不支持：单聊 `file` 消息发送（本地拒绝）。实时侧不提供 HTTP 框架适配器、通用任意
 路由 client、内置 logger，也不自动恢复回调模式。
 

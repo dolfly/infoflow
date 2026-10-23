@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add the AI dynamic-card (scheme `1`) contract foundation as the new public
+  package `bot/dynamiccard`: the seven-component content model (`markdown`,
+  `text`, `button`, `input`, `radio_group`, `row`, `column`) with a
+  `RawComponent` passthrough and per-component `Extra` flat passthrough (known
+  fields win), `NewContent`/`DynamicCardContent`, the three-layer response
+  decision (`DecodeResponse`, `CardResponse`), the unified `DynamicCardError`
+  with 12 categories, 8 business codes and 14 HTTP statuses, the local P0/P1
+  prechecks (`ValidateContent`, 63,000 UTF-8 bytes, JSON depth 14, advisory
+  warnings only), and the lossless `ID` type that stores 19-digit identifiers
+  as `int64` and always serializes them as JSON strings. Additive: no existing
+  client method, type, wire field or JSON field name changes. The
+  client-scoped dynamic-card capability (`Send` / `CreateStream` / `Update` /
+  `Ack`) is not exposed yet — `client.Bot` has no dynamic-card entry point, and
+  those methods remain a later delivery unit.
+
 - Fix `im.FileService.Upload` BOS objectKey safety. When `ObjectKey` is blank
   the SDK now generates a pure-ASCII `sdk-uploads/{yyyyMMdd}/{uuid}{ext}` key
   instead of letting the platform fall back to `FileName`; a non-ASCII file

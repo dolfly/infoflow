@@ -629,6 +629,116 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 
 用户接口使用 UGate/Robot2C headers 和配置的独立 base URL；空 token、参数非法为 `ConfigError`，平台 envelope 的 `code`、嵌套业务码失败为 `BusinessError`，无法解析为 `MalformedResponseError`。涉及创建、更新、删除或发起会议的接口会改变真实资源，调用方应使用已获批准的目标并自行清理。
 
+## Bot 动态卡基础层（`bot/dynamiccard`）
+
+动态卡（AI dynamic message，scheme `"1"`）本交付单元只提供不依赖 `client.Bot` 的
+纯基础层：内容与组件模型、响应判定、错误模型、本地预检和标识符类型。
+`Send` / `CreateStream` / `Update` / `Ack` 尚未暴露，`client.Bot` 没有动态卡入口；
+后续交付单元会在该入口上接入本层。基础层不发起网络请求、不读写凭据。
+
+### 内容与组件模型
+
+- `NewContent(children ...Component) *DynamicCardContent`：构造
+  `{"scheme":"1","body":{"children":[...]}}`；`Scheme` 为空时编码自动补 `"1"`。
+- `DynamicCardContent{Scheme string; Body CardBody}`；
+  `CardBody{Config *CardConfig; Children ComponentList}`；
+  `CardConfig{MaxWidthDesktop *int; Spacing *int}`（JSON `max_width_desktop`、`spacing`，
+  桌面最大宽度仅在正数时生效）。
+- `Component` 接口要求 `ComponentType() string` 和 `json.Marshaler`。7 个实现：
+  `MarkdownComponent`（`NewMarkdown`）、`TextComponent`（`NewText`）、
+  `ButtonComponent`（`NewButton`）、`InputComponent`（`NewInput`）、
+  `RadioGroupComponent`（`NewRadioGroup`）、`RowComponent`（`NewRow`）、
+  `ColumnComponent`（`NewColumn`）。`row`/`column` 的 `children` 可嵌套。
+- `RawComponent`（`NewRaw(componentType, id, extra)`）：未知类型、无 id 或不建模的
+  组件原样透传；`type`/`id` 优先于同名 extra 字段。
+- 每个组件都有 `Extra map[string]json.RawMessage`（`json:"-"`）：已知字段之外的字段
+  平铺序列化，同名时已知字段优先；解码时未知字段回填 `Extra`，往返不丢字段。
+- `ComponentList` 按 `type` 分发解码，未知类型退化为 `RawComponent`；nil 编码为 `[]`
+  而不是 `null`。
+- 可选字段用指针表达显式零值：`dynamiccard.Bool(v)`、`dynamiccard.Int(v)`；未设置时
+  省略，显式 `false` / `0` 会保留。`RadioValue` 同时支持单选字符串和多选数组，
+  同时设置时 `Multiple` 优先。
+- 枚举常量：`ButtonMethodDataSubmit` / `ButtonMethodQuery` / `ButtonMethodJSSDK`；
+  `ButtonStylePrimary` / `ButtonStyleSuccess` / `ButtonStyleDanger`；`ButtonWidthWrap`；
+  `DirectionRow` / `DirectionColumn`。
+- `ButtonAction.UnmarshalJSON` 同时接受文档的字符串数组和单字符串两种 `views` 形式。
+  `column` 不支持 `wrap`，解码时丢弃该字段。
+
+### 响应判定
+
+- `DecodeResponse(raw []byte) CardResponse` 执行三层 envelope 判定：
+  非 JSON 对象 → `gateway`；`{"code":"ok"}` → 取 `data`，业务码为 `payload.code`；
+  数字 `code` → 平铺业务失败；其他字符串 `code` → `gateway`；其余 → `unknown`。
+  `unknown` 永远不按成功处理。
+- `CardResponse{Shape ResponseShape; Code string; Message string; Payload; Raw json.RawMessage;
+  HTTPStatus int; LogID string}`；`Shape` 取 `ResponseSuccess` / `ResponseBusiness` /
+  `ResponseGateway` / `ResponseUnknown`。`OK()`、`RawJSON()`（防御性拷贝）、
+  `WithHTTPStatus(status)`、`WithLogID(logID)`。
+- `CardResponse.Error(operation Operation) *DynamicCardError`：成功返回 nil；类别先按
+  业务码、再回退到 HTTP 状态，无法识别时为 `CategoryUnknown`。
+
+### 错误模型
+
+`DynamicCardError` 字段：`Code any`（`int64` 业务码或 gateway 原始字符串）、
+`Category`、`Message`、`HTTPStatus`、`Operation`、`Retryable`、`CardID`、`EventID`、
+`RequestSequence *int64`、`CurrentSequence *int64`、`CurrentContent *DynamicCardContent`、
+`LogID`、`Cause error`、`Raw json.RawMessage`。错误信息只包含操作、类别、code 和简短
+message，不包含凭据、token 或卡片内容。业务逻辑应按 `Category` 或 `Code` 分支，不要
+匹配 message。
+
+12 个类别由 `ClassifyCode(code int64)` / `ClassifyHTTPStatus(status int)` 返回
+`ErrorClassification{Category, Retryable, Known}`；`Known=false` 时调用方必须按
+`CategoryUnknown` 处理，不能当作成功。对应的 `Is*` 判定方法：
+`IsValidation`、`IsSequenceConflict`、`IsStreamState`、`IsAckExpired`、`IsOwnership`、
+`IsRateLimited`、`IsAuth`、`IsNotFound`、`IsDuplicate`、`IsServer`、`IsGateway`、
+`IsUnknown`。
+
+业务码：
+
+| code | 类别 | 可重试 |
+|-|-|-|
+| `1001`、`1002` | `validation` | 否 |
+| `1009` | `sequence_conflict` | 否（采纳 `current_sequence`，不盲目重放） |
+| `1010` | `stream_state` | 否 |
+| `1011` | `ack_expired` | 否 |
+| `3003` | `ownership` | 否 |
+| `6001` | `rate_limited` | 是（退避后只重发最新快照，不整体回滚顺序） |
+| `9001` | `server` | 是 |
+
+HTTP 状态：
+
+| status | 类别 | 可重试 |
+|-|-|-|
+| `400`、`408`、`411` | `validation` | 否 |
+| `401` | `auth` | 否（不要无限重试） |
+| `403`、`410` | `ownership` | 否 |
+| `404`、`405` | `not_found` | 否 |
+| `406` | `stream_state` | 否 |
+| `407` | `sequence_conflict` | 否 |
+| `409` | `duplicate` | 是（按幂等成功处理） |
+| `429` | `rate_limited` | 是 |
+| `500`、`501` | `server` | 是 |
+
+### 本地预检
+
+`ValidateContent(content *DynamicCardContent) ([]Warning, error)`，以及带
+`ValidationOptions{SkipSizeCheck, SkipDepthCheck}` 的
+`ValidateContentWithOptions`。P0/P1 失败返回 `*DynamicCardError`（`CategoryValidation`）：
+
+- P0：`component.type` 非空；`markdown.content` 必须是字符串；整个卡片（含嵌套）的
+  `id` 必须唯一；`scheme` 只能为 `"1"` 或空；组件和 content 不能为 nil。
+- P1：编码后 UTF-8 字节数 ≤ `MaxContentBytes`（63,000）；JSON 深度 ≤
+  `MaxContentDepth`（14，根对象为第 1 层，每层嵌套组件增加 2 层）。
+- P2 只返回 warning，从不阻塞请求：组件数 > `RecommendedMaxComponents`（200）为
+  `WarningTooManyComponents`；组件嵌套层数 > `RecommendedMaxNesting`（3）为
+  `WarningDeepNesting`。服务端仍是最终权威。
+
+### 标识符
+
+`ID int64`：19 位平台 ID 在内部按 `int64` 保存，`MarshalJSON` 始终输出 JSON 字符串，
+避免 53 位精度丢失；`UnmarshalJSON` 同时接受数字、十进制字符串和 `null`。
+`NewID(value)`、`ParseID(text)`（拒绝空值和非法数字）、`Int64()`、`String()`。
+
 ## 公开请求与结果字段清单
 
 下面的清单以当前 Go exported facade、service 方法签名和实际 JSON/query 构造为准。标记为“否”的字段可以使用零值；`omitempty` 只表示零值可能不出现在 JSON 中，不改变服务端对业务必填字段的校验。
@@ -775,6 +885,29 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 `websocket.SessionOptions` 的字段为：`Gateway string`、`EndpointTimeout time.Duration`、`HTTPClient *http.Client`、`Dispatcher *events.Dispatcher`、`EndpointAllocator`、`Dialer`、`Registrar`、`Scheduler`、`Observer`、`Diagnostics`、`OnError`、`ConnectDomain`、`XSource`（可选，默认 `go_sdk`，显式前缀归一为 `{prefix}_go_sdk`，已带后缀的完整值原样保留）；`ConnectTimeout`、`WriteTimeout`、`ReconnectInterval`、`AutoRegisterDelay time.Duration`（非负）；`MaxReconnectAttempts *int`（nil 使用默认策略）；`HeartbeatInterval time.Duration`；`AutoAck *bool`、`AutoRegister *bool`（nil 默认 true，可显式 false）；`Queues websocket.QueueCapacities`（其 `Control`、`Receive`、`Send`、`Callback`、`Writer` 均为 `int`，零取默认值，负数非法）；`Jitter websocket.JitterFunc`（可选，接收 `max time.Duration` 并返回 `[0,max]` 延迟）；`TokenReader io.Reader`、`LookupEnv func(string)(string,bool)`、`Now func() time.Time`（可选）。这些字段控制本地 session，不编码成平台 API body。`websocket.Frame` 是生成的 protobuf alias，使用 `EncodeFrame`/`DecodeFrame`；`Session.SendData` 的 payload 是 `any`，SDK 用 JSON 编码，nil 编成 `{}`。
 
 `events.Event` 字段为 `Type string`、`ChatType events.ChatType`、`MessageType string`、`EventType string`、`TriggerType string`、`Timestamp time.Time`；`Payload()` 返回 `map[string]any` 防御性拷贝，`RawPayload()` 返回 `[]byte` 防御性拷贝。`events.Options` 字段为 `Observer`、`Diagnostics`、`OnError` 回调和 `Now func() time.Time`。`events.SummaryEventOptions` 只有 `IncludeRaw bool`；`SummaryEventResult` 字段为 `Type`、`EventType`、`Outcome string`，`Correlation SummaryCorrelation`，`Subjects []SummarySubject`，`SubjectSummaries []SummarySubjectSummary`，`HasMore *bool`，`NextBaseMsgID string`，`Events []SummaryEventItem`，`Statistics SummaryStatistics`，`Text string`，`Diagnostics SummaryDiagnostics`，`RawPayload json.RawMessage`。其中 `SummarySubject{Title, Abstract, Scheme string}`、`SummarySubjectSummary{Title, Abstract string}`、`SummaryEventItem{Topic, Summary, Reason string}`、`SummaryCorrelation{Kind, ID string}`、`SummaryDiagnostics{Code, Message, LogID string}`、`SummaryStatistics{EventCount int, SessionCount *int, MessageCount *int}`；`RawPayload` 仅在 `IncludeRaw=true` 时填充。
+
+### Bot 动态卡类型（`bot/dynamiccard`）
+
+| 类型/函数 | 字段（Go 类型；必填/约束） | 编码含义 |
+|-|-|-|
+| `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody` | `scheme`（空自动补 `"1"`）、`body` |
+| `dynamiccard.CardBody` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList` | `config`、`children` |
+| `dynamiccard.CardConfig` | `MaxWidthDesktop *int`；`Spacing *int`（可选） | `max_width_desktop`、`spacing` |
+| `dynamiccard.MarkdownComponent` / `TextComponent` | `Type`、`ID`、`Content string`；`Extra map[string]json.RawMessage` | `type`、`id`、`content`，额外字段平铺 |
+| `dynamiccard.ButtonComponent` | `Type`、`ID`、`Text string`；`Style`、`Width`、`Value string`（可选）；`Enabled *bool`；`Action *dynamiccard.ButtonAction` | `type`、`id`、`text`、`style`、`width`、`enabled`、`value`、`action` |
+| `dynamiccard.ButtonAction` | `Method string`；`Views []string`（单字符串形式也可解码）；`Value string`；`Silent *bool` | `method`、`views`、`value`、`silent` |
+| `dynamiccard.InputComponent` | `Type`、`ID string`；`Value`、`Placeholder string`；`Max`、`Lines *int`；`Enabled *bool` | `type`、`id`、`value`、`placeholder`、`max`、`lines`、`enabled` |
+| `dynamiccard.RadioGroupComponent` | `Type`、`ID string`；`Multiple *bool`；`Value *dynamiccard.RadioValue`；`Direction string`；`Enabled *bool`；`Options []dynamiccard.RadioOption` | `type`、`id`、`multiple`、`value`、`direction`、`enabled`、`options` |
+| `dynamiccard.RadioOption` | `Text string`（必填）；`Value string`；`Enabled *bool` | `text`、`value`、`enabled` |
+| `dynamiccard.RadioValue` | `Single string` 或 `Multiple []string`（同时设置时 `Multiple` 优先） | 单个 JSON 字符串或字符串数组 |
+| `dynamiccard.RowComponent` / `ColumnComponent` | `Type`、`ID string`；`Children dynamiccard.ComponentList`；`MainAxis`、`CrossAxis string`；`Spacing *int`；`RowComponent.Wrap *bool` | `type`、`id`、`children`、`main_axis`、`cross_axis`、`spacing`、`wrap`（column 不支持 `wrap`） |
+| `dynamiccard.RawComponent` | `Type string`、`ID string`、`Extra map[string]json.RawMessage` | 原样透传；`type`/`id` 优先于同名 extra |
+| `dynamiccard.CardResponse` | `Shape dynamiccard.ResponseShape`；`Code`、`Message string`；`Payload`、`Raw json.RawMessage`；`HTTPStatus int`；`LogID string` | 返回值，不直接编码为请求；`RawJSON()` 为防御性拷贝 |
+| `dynamiccard.DynamicCardError` | `Code any`；`Category dynamiccard.Category`；`Message string`；`HTTPStatus int`；`Operation dynamiccard.Operation`；`Retryable bool`；`CardID`、`EventID`、`LogID string`；`RequestSequence`、`CurrentSequence *int64`；`CurrentContent *dynamiccard.DynamicCardContent`；`Cause error`；`Raw json.RawMessage` | 统一错误；`Unwrap()` 暴露 `Cause`，`CodeString()` 无损输出 code |
+| `dynamiccard.Warning` | `Code string`；`Message string` | `ValidateContent` 的 advisory 结果，不阻塞请求 |
+| `dynamiccard.ID` | 内部 `int64`；`NewID`、`ParseID`、`Int64()`、`String()` | 序列化为 JSON 字符串；反序列化接受数字、字符串和 `null` |
+
+`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` 均为本地模型与预检辅助，不产生独立请求字段。
 
 ### User 请求与结果类型
 
