@@ -122,6 +122,7 @@ Webhook 模式不建 session：用 `client.Bot.Webhook.NewReceiver` 创建 recei
 |-|-|-|
 | 发文本（用户 / 群） | `client.Bot.IM.Message.SendToUser` / `.SendToGroup` | [API_REFERENCE.md](docs/API_REFERENCE.md)「SendToUser」 |
 | 发结构化消息（图片、Markdown、富文本、图文） | `client.Bot.IM.Message.SendUserMessage` / `.SendGroupMessage` | [API_REFERENCE.md](docs/API_REFERENCE.md)「SendUserMessage」 |
+| MD 群消息 @ 匹配注入（用户 / 机器人 / @全体） | `client.Bot.IM.Message.SendGroupMarkdownWithMentions` | [API_REFERENCE.md](docs/API_REFERENCE.md)「SendGroupMarkdownWithMentions」 |
 | 读群消息、单条消息 | `client.Bot.IM.Message.ListGroupMessages` / `.GetMessage` | [API_REFERENCE.md](docs/API_REFERENCE.md)「ListGroupMessages」 |
 | 消息管理（撤回、置顶、表情、语音转写） | `client.Bot.IM.Message.RevokeGroupMessage` / `.SetGroupMessagePin` / `.TranscribeVoiceMessage` | [API_REFERENCE.md](docs/API_REFERENCE.md)「RevokeUserMessage、RevokeGroupMessage、SetGroupMessagePin」 |
 | 文件上传与下载 | `client.Bot.IM.File.Upload` / `.GetURL` / `.Download` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot IM：文件（File API）」 |

@@ -88,6 +88,23 @@ r, err := client.Bot.IM.Message.SendGroupMessage(ctx, im.SendGroupMessageRequest
 })
 ```
 
+### SendGroupMarkdownWithMentions
+
+- 用途：向群发送 Markdown 消息并对缺失的 @ 目标做匹配注入（@用户、@机器人、@全体），可携带回复。纯函数 `BuildGroupMarkdownMentionBody(markdown string, m im.GroupMarkdownMention) (string, []im.GroupBody)` 返回匹配注入后的 content 与 body（AT 块在前、MD 块在后），也可直接用于构造 `SendGroupMessageRequest`。
+- 签名：`SendGroupMarkdownWithMentions(ctx context.Context, request im.SendGroupMarkdownMentionRequest) (im.SendToGroupResult, error)`。
+- 参数：`GroupID`、非空 `Markdown` 必填；`Mentions.AtAll` 为 true 时 @ 全体并短路忽略用户/机器人名单；否则 `AtUserIDs`（≤50）与 `AtAgentIDs`（≤10）中字面量 `@<id>` 未出现在 Markdown 的目标按序补到内容末尾（已出现的保留原位，名单不去重、保序）。`SelfAgentID` 命中 `AtAgentIDs` 时拒绝（平台禁止 @ 自身）。`Reply`、`ClientMessageID` 可选，语义同 `SendGroupMessage`。
+- 请求：`POST /robot/msg/groupmsgsend`，`msgtype` 为 `MD`；body 为 AT 块（如需）在前、MD 块在后。例如 `{"message":{"header":{"toid":1001,"totype":"GROUP","msgtype":"MD","clientmsgid":1,"role":"robot"},"body":[{"type":"AT","atuserids":["zhangsan"]},{"type":"MD","content":"hi @zhangsan"}]}}`。
+- 返回：`SendToGroupResult`，典型响应同 `SendToGroup`。
+- 错误：Markdown 为空、名单超限或 `SelfAgentID` 命中自身为 `ConfigError`；底层 `SendGroupMessage` 的校验（含 MD 最多 2048 字）不通过同样为 `ConfigError`。
+
+```go
+r, err := client.Bot.IM.Message.SendGroupMarkdownWithMentions(ctx, im.SendGroupMarkdownMentionRequest{
+	GroupID:  1001,
+	Markdown: "大家好",
+	Mentions: im.GroupMarkdownMention{AtUserIDs: []string{"zhangsan", "lisi"}, AtAgentIDs: []int64{2712}},
+})
+```
+
 ### SendInteractionMessage
 
 - 用途：向群发送交互消息，支持文本、图片、Markdown、链接、@和原始 JSON panel。
@@ -297,9 +314,13 @@ app access token 拉取文件字节。上传与 getUrl 固定走 BOS 网关
 | `GetDownloadURLGroup` | `GetDownloadURLGroup(ctx context.Context, options im.FileDownloadURLOptions) (im.FileDownloadURLResult, error)` | `POST /open-file-service/file/get/download/url/byFid` |
 | `Download` | `Download(ctx context.Context, options im.DownloadFileOptions) (im.DownloadFileResult, error)` | 先解析下载 URL，再以 `x-openapi-gateway-identity: Bearer-<token>` 拉取字节 |
 
-- `Upload`：`File []byte` 必填；`FileName` 必填且不能含回车换行；`ObjectKey` 可选
-  （会原样写入 multipart 字段，不添加额外前缀）；`ExpirationSeconds` 为 1–86400，
-  默认 3600。上传成功后 SDK 自动调用 `GetURL` 拿短期 presigned URL 一起返回。
+- `Upload`：`File []byte` 必填；`FileName` 必填且不能含回车换行，且不得含 `/`；
+  `ObjectKey` 可选，提供时原样写入 multipart 字段（不添加额外前缀）；未提供时由 SDK
+  生成 `sdk-uploads/{yyyyMMdd}/{uuid}{ext}`（`ext` 仅在 `FileName` 以
+  `\.[A-Za-z0-9]{1,8}$` 结尾时安全提取，否则省略），并**始终**写入 multipart 的
+  `objectKey` 字段；提供的 key 必须满足 `^[A-Za-z0-9._/-]+$`，不能以 `/` 开头、
+  不能含 `//` 或 `..`，长度 ≤ 1024；`ExpirationSeconds` 为 1–86400，默认 3600。
+  上传成功后 SDK 自动调用 `GetURL` 拿短期 presigned URL 一起返回。
   **上传后取 URL 失败不会重新上传**：返回 `*im.UploadURLRecoveryError`，其 `ObjectKey`
   字段携带已上传的 object key，调用方可据此恢复。上传是写请求，传输层不自动重试。
 - `GetURL`：`ObjectKey` 必填；`ExpirationSeconds` 同上；可选
@@ -642,6 +663,10 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 
 `SendToUserResult` 字段为 `MessageKey int64`（成功响应 `data.msgkey`，必有）和 `InvalidUser string`（失败用户标识，`data.invaliduser`，可为空）；`SendToGroupResult` 字段为 `MessageID int64`（`data.messageid`）、`MessageSequenceID int64`（`data.msgseqid`）、`CreatedAtMillis int64`（`data.ctime`），三者均要求成功响应存在。结果还提供 `RawJSON() json.RawMessage`，返回完整响应的防御性拷贝。
 
+#### `im.GroupMarkdownMention` 与 `im.SendGroupMarkdownMentionRequest`
+
+`GroupMarkdownMention` 字段为：`AtAll bool`（true 时 @ 全体并短路，用户/机器人名单被忽略）；`AtUserIDs []string`（@ 用户 ID 列表，最多 50）；`AtAgentIDs []int64`（@ 机器人 agentId 列表，最多 10）。`SendGroupMarkdownMentionRequest` 字段为：`GroupID int64`（必填且大于 0，`message.header.toid`）；`Markdown string`（必填非空白，`message.body` 的 MD 块 content，最多 2048 字）；`Mentions im.GroupMarkdownMention`（@ 目标，由 `BuildGroupMarkdownMentionBody` 注入）；`SelfAgentID int64`（当前机器人 agentId，命中 `AtAgentIDs` 时拒绝，0 表示未提供）；`Reply *im.GroupReply`（可选，`message.reply`）；`ClientMessageID int64`（可选，0 由 SDK 生成，`message.header.clientmsgid`）。
+
 #### 其他 `im.MessageService` 请求与结果
 
 | 类型 | 字段（Go 类型；必填/约束） | JSON/query 字段 |
@@ -665,7 +690,7 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 
 | 类型 | 字段（Go 类型；必填/约束） | JSON/query 字段 |
 |-|-|-|
-| `UploadFileOptions` | `File []byte`（必填，非空）；`FileName string`（必填，不能含 `\r`/`\n`）；`ObjectKey string`（可选）；`ExpirationSeconds int`（1–86400，0 表示默认 3600） | multipart 字段 `file`（filename=`FileName`）、可选 `objectKey` |
+| `UploadFileOptions` | `File []byte`（必填，非空）；`FileName string`（必填，不能含 `\r`/`\n`，且不得含 `/`）；`ObjectKey string`（可选，缺省时 SDK 生成 `sdk-uploads/{yyyyMMdd}/{uuid}{ext}`；提供时须满足 `^[A-Za-z0-9._/-]+$`，不能以 `/` 开头、不能含 `//` 或 `..`，长度 ≤ 1024）；`ExpirationSeconds int`（1–86400，0 表示默认 3600） | multipart 字段 `file`（filename=`FileName`）与 `objectKey`（**始终发送**） |
 | `UploadFileResult` | `ObjectKey string`（`data.object_key`，必有）；`ETag string`（`data.e_tag`，可选）；`URL string`（上传后 getUrl 得到的短期 URL）；`ExpirationSeconds int` | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |
 | `BosFileURLOptions` | `ObjectKey string`（必填，非空白）；`ExpirationSeconds int`（1–86400）；`ResponseContentDisposition string`（可选） | query `objectKey`、`expirationSeconds`、`responseContentDisposition` |
 | `BosFileURLResult` | `ObjectKey string`；`URL string`（`data.url`，必有）；`ExpirationSeconds int`（`data.expiration_seconds`，缺省用请求值） | 结果字段按 JSON 解码；另有 `RawJSON() json.RawMessage` |

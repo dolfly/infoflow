@@ -216,6 +216,112 @@ func (s *MessageService) sendGroupPayload(ctx context.Context, payload any) (Sen
 	return SendToGroupResult{MessageID: *r.Data.MessageID, MessageSequenceID: *r.Data.MessageSequenceID, CreatedAtMillis: *r.Data.CreatedAtMillis, raw: append(json.RawMessage(nil), raw...)}, nil
 }
 
+// GroupMarkdownMention describes the @ targets of a Markdown group message.
+// AtAll short-circuits: when true, the user and robot lists are ignored.
+type GroupMarkdownMention struct {
+	AtAll      bool
+	AtUserIDs  []string
+	AtAgentIDs []int64
+}
+
+// BuildGroupMarkdownMentionBody 对 MD 群消息做 @ 匹配注入，返回匹配后的 content 与 body
+// （AT 块在前、MD 块在后）。@ 目标以字面量包含判断：已在 Markdown 中出现的不重复追加，
+// 缺失的目标按用户、机器人顺序补到内容末尾。名单不去重、保序。atall=true 时短路返回，
+// 用户/机器人名单被忽略；此时 MD 内容需含字面 "@all" 标记，后端才在标记位置内联渲染
+// "@全体成员"（与 @用户/@机器人 的匹配注入约定一致），内容未含 "@all" 时补到末尾。
+func BuildGroupMarkdownMentionBody(markdown string, m GroupMarkdownMention) (string, []GroupBody) {
+	if m.AtAll {
+		content := markdown
+		if !strings.Contains(markdown, "@all") {
+			sep := ""
+			if !strings.HasSuffix(markdown, " ") && !strings.HasSuffix(markdown, "\n") {
+				sep = " "
+			}
+			content = markdown + sep + "@all"
+		}
+		return content, []GroupBody{
+			{Type: "AT", AtAll: true},
+			{Type: "MD", Content: content},
+		}
+	}
+	appended := make([]string, 0, len(m.AtUserIDs)+len(m.AtAgentIDs))
+	for _, u := range m.AtUserIDs {
+		if !strings.Contains(markdown, "@"+u) {
+			appended = append(appended, "@"+u)
+		}
+	}
+	for _, b := range m.AtAgentIDs {
+		if !strings.Contains(markdown, "@"+strconv.FormatInt(b, 10)) {
+			appended = append(appended, "@"+strconv.FormatInt(b, 10))
+		}
+	}
+	content := markdown
+	if len(appended) > 0 {
+		sep := ""
+		if !strings.HasSuffix(markdown, " ") && !strings.HasSuffix(markdown, "\n") {
+			sep = " "
+		}
+		content = markdown + sep + strings.Join(appended, " ")
+	}
+	body := make([]GroupBody, 0, 3)
+	if len(m.AtUserIDs) > 0 {
+		body = append(body, GroupBody{Type: "AT", AtUserIDs: m.AtUserIDs})
+	}
+	if len(m.AtAgentIDs) > 0 {
+		body = append(body, GroupBody{Type: "AT", AtAgentIDs: m.AtAgentIDs})
+	}
+	body = append(body, GroupBody{Type: "MD", Content: content})
+	return content, body
+}
+
+// SendGroupMarkdownMentionRequest is the input of SendGroupMarkdownWithMentions.
+type SendGroupMarkdownMentionRequest struct {
+	GroupID         int64
+	Markdown        string
+	Mentions        GroupMarkdownMention
+	SelfAgentID     int64 // 0 = 未提供
+	Reply           *GroupReply
+	ClientMessageID int64
+}
+
+// SendGroupMarkdownWithMentions 对 MD 群消息做 @ 匹配注入后发送到群。参数校验：
+// Markdown 非空；atall=false 时 AT 名单不超限（≤50 用户、≤10 机器人）且
+// SelfAgentID 命中 AtAgentIDs 时拒绝（平台禁止 @ 自身）。atall=true 时名单被短路忽略，
+// 不校验其数量或是否命中自身。组装后的 body 交由 SendGroupMessage 的现有校验与发送链路。
+func (s *MessageService) SendGroupMarkdownWithMentions(ctx context.Context, request SendGroupMarkdownMentionRequest) (SendToGroupResult, error) {
+	if ctx == nil || request.GroupID <= 0 || strings.TrimSpace(request.Markdown) == "" {
+		return SendToGroupResult{}, sdkerrors.NewConfig("group markdown", "context, groupID, and markdown are required")
+	}
+	if !request.Mentions.AtAll {
+		if len(request.Mentions.AtUserIDs) > 50 {
+			return SendToGroupResult{}, sdkerrors.NewConfig("atUserIDs", "must contain at most 50 entries")
+		}
+		if len(request.Mentions.AtAgentIDs) > 10 {
+			return SendToGroupResult{}, sdkerrors.NewConfig("atAgentIDs", "must contain at most 10 entries")
+		}
+		if request.SelfAgentID != 0 && containsAgentID(request.Mentions.AtAgentIDs, request.SelfAgentID) {
+			return SendToGroupResult{}, sdkerrors.NewConfig("self agent ID", "must not mention the sending agent")
+		}
+	}
+	_, body := BuildGroupMarkdownMentionBody(request.Markdown, request.Mentions)
+	return s.SendGroupMessage(ctx, SendGroupMessageRequest{
+		GroupID:         request.GroupID,
+		Type:            "MD",
+		Body:            body,
+		Reply:           request.Reply,
+		ClientMessageID: request.ClientMessageID,
+	})
+}
+
+func containsAgentID(ids []int64, target int64) bool {
+	for _, id := range ids {
+		if id == target {
+			return true
+		}
+	}
+	return false
+}
+
 type ListGroupMessagesRequest struct {
 	ReceiverID, StartTime, EndTime int64
 	SortType                       string

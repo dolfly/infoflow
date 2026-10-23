@@ -3,11 +3,16 @@ package im
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
@@ -26,6 +31,21 @@ const (
 
 	fileDefaultExpirationSeconds = 3600
 	fileMaxExpirationSeconds     = 86400
+
+	// fileObjectKeyPrefix is the fixed ASCII directory SDK-generated object
+	// keys live under.
+	fileObjectKeyPrefix = "sdk-uploads"
+	// fileObjectKeyMaxLength bounds caller-supplied object keys.
+	fileObjectKeyMaxLength = 1024
+)
+
+var (
+	// fileObjectKeyPattern is the strict ASCII character set the BOS get-URL
+	// route accepts.
+	fileObjectKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	// fileObjectKeyExtPattern extracts a safe, short extension from a file
+	// name; anything else is dropped.
+	fileObjectKeyExtPattern = regexp.MustCompile(`\.[A-Za-z0-9]{1,8}$`)
 )
 
 // FileChatType selects the private or group chat file download route.
@@ -41,10 +61,12 @@ type UploadFileOptions struct {
 	// File is the binary file content.
 	File []byte
 	// FileName is the multipart file name; it must not be blank and must not
-	// contain a carriage return or line feed.
+	// contain a carriage return, line feed, or "/".
 	FileName string
 	// ObjectKey optionally overrides the BOS object key written to the
-	// multipart fields.
+	// multipart fields. When blank, the SDK generates a pure-ASCII
+	// sdk-uploads/{yyyyMMdd}/{uuid}{ext} key from FileName; a supplied key
+	// must use only [A-Za-z0-9._/-] with non-empty, non-"." path segments.
 	ObjectKey string
 	// ExpirationSeconds is the temporary URL lifetime from 1 to 86400;
 	// it defaults to 3600.
@@ -169,6 +191,12 @@ func (f *FileService) Upload(ctx context.Context, options UploadFileOptions) (Up
 	if err := validateSafeFileName(options.FileName, "fileName"); err != nil {
 		return UploadFileResult{}, err
 	}
+	objectKey := options.ObjectKey
+	if objectKey == "" {
+		objectKey = defaultObjectKey(options.FileName)
+	} else if err := validateObjectKey(objectKey); err != nil {
+		return UploadFileResult{}, err
+	}
 	expiration, err := normalizeExpirationSeconds(options.ExpirationSeconds)
 	if err != nil {
 		return UploadFileResult{}, err
@@ -177,7 +205,7 @@ func (f *FileService) Upload(ctx context.Context, options UploadFileOptions) (Up
 	if err != nil {
 		return UploadFileResult{}, err
 	}
-	body, contentType, err := buildUploadMultipart(options.File, options.FileName, options.ObjectKey)
+	body, contentType, err := buildUploadMultipart(options.File, options.FileName, objectKey)
 	if err != nil {
 		return UploadFileResult{}, err
 	}
@@ -369,6 +397,52 @@ func validateSafeFileName(value, field string) error {
 	if strings.Contains(value, "\r") || strings.Contains(value, "\n") {
 		return sdkerrors.NewConfig(field, "must not contain carriage returns or line feeds")
 	}
+	if strings.Contains(value, "/") {
+		return sdkerrors.NewConfig(field, "must not contain \"/\"; pass a bare file name")
+	}
+	return nil
+}
+
+// defaultObjectKey builds the SDK-generated BOS object key used when the caller
+// does not provide one. The BOS get-URL route only accepts strict ASCII keys,
+// so a file name with non-ASCII characters (or other reserved characters) must
+// never become the object key. The generated key is
+// sdk-uploads/{yyyyMMdd}/{uuid}{ext}, where ext is only kept when the file name
+// ends with a short ASCII extension.
+func defaultObjectKey(fileName string) string {
+	ext := ""
+	if match := fileObjectKeyExtPattern.FindString(fileName); match != "" {
+		ext = strings.ToLower(match)
+	}
+	return fmt.Sprintf("%s/%s/%s%s", fileObjectKeyPrefix, time.Now().UTC().Format("20060102"), newObjectKeyToken(), ext)
+}
+
+// newObjectKeyToken returns a 128-bit random hex token used to keep generated
+// object keys unique without relying on a third-party UUID dependency.
+func newObjectKeyToken() string {
+	var buf [16]byte
+	// crypto/rand.Read never returns an error and always fills the buffer on
+	// supported platforms (Go 1.24+); ignore the always-nil error explicitly.
+	_, _ = rand.Read(buf[:])
+	return hex.EncodeToString(buf[:])
+}
+
+// validateObjectKey rejects caller-supplied object keys that the BOS get-URL
+// route cannot serve. Validating before upload avoids leaving an unreachable
+// object behind (upload succeeds, URL lookup fails, re-upload returns 40900).
+func validateObjectKey(key string) error {
+	const guidance = "allowed characters are [A-Za-z0-9._/-]; each path segment must be non-empty and not \".\" or \"..\"; length must be at most 1024; omit objectKey to let the SDK generate a safe key"
+	if !fileObjectKeyPattern.MatchString(key) {
+		return sdkerrors.NewConfig("objectKey", "must use only [A-Za-z0-9._/-]; "+guidance)
+	}
+	if len(key) > fileObjectKeyMaxLength {
+		return sdkerrors.NewConfig("objectKey", "must be at most 1024 characters; "+guidance)
+	}
+	for _, segment := range strings.Split(key, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return sdkerrors.NewConfig("objectKey", "must not contain empty, \".\" or \"..\" path segments; "+guidance)
+		}
+	}
 	return nil
 }
 
@@ -400,10 +474,8 @@ func buildUploadMultipart(file []byte, fileName, objectKey string) ([]byte, stri
 	if _, err := part.Write(file); err != nil {
 		return nil, "", sdkerrors.NewConfig("file upload", "could not write multipart file part")
 	}
-	if objectKey != "" {
-		if err := writer.WriteField("objectKey", objectKey); err != nil {
-			return nil, "", sdkerrors.NewConfig("file upload", "could not write multipart object key")
-		}
+	if err := writer.WriteField("objectKey", objectKey); err != nil {
+		return nil, "", sdkerrors.NewConfig("file upload", "could not write multipart object key")
 	}
 	if err := writer.Close(); err != nil {
 		return nil, "", sdkerrors.NewConfig("file upload", "could not finalize multipart body")
@@ -440,25 +512,23 @@ func parseUploadResponse(raw []byte) (string, string, error) {
 }
 
 func parseBosURLResponse(raw []byte, requestedExpiration int) (string, int, error) {
-	var response struct {
-		Code json.RawMessage `json:"code"`
-		Data json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &response); err != nil {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
 		return "", 0, sdkerrors.NewMalformed("BOS URL response is invalid", nil, err)
 	}
-	code, codeErr := intCode(response.Code)
+	code, codeErr := intCode(root["code"])
 	if codeErr != nil || code != 200 {
-		return "", 0, sdkerrors.NewBusiness(uploadCodeText(code, codeErr), "", nil)
+		return "", 0, sdkerrors.NewBusiness(uploadCodeText(code, codeErr), downloadURLMessage(root), raw)
 	}
 	var data struct {
 		URL               string          `json:"url"`
 		ExpirationSeconds json.RawMessage `json:"expiration_seconds"`
 	}
-	if len(response.Data) == 0 {
+	rawData := root["data"]
+	if len(rawData) == 0 {
 		return "", 0, sdkerrors.NewMalformed("BOS URL response is missing data.url", nil, nil)
 	}
-	if err := json.Unmarshal(response.Data, &data); err != nil {
+	if err := json.Unmarshal(rawData, &data); err != nil {
 		return "", 0, sdkerrors.NewMalformed("BOS URL response is missing data.url", nil, err)
 	}
 	if strings.TrimSpace(data.URL) == "" {
