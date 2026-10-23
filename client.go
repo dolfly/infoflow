@@ -5,6 +5,7 @@ import (
 
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot"
 	botcalendar "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/calendar"
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/dynamiccard"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/im"
 	botmeeting "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/meeting"
@@ -12,6 +13,7 @@ import (
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/webhook"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/websocket"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/auth"
+	dcinternal "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/dynamiccard"
 	internalruntime "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/runtime"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/user"
@@ -74,6 +76,18 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	applicationTokens := auth.NewTokenManager(applicationTransport, normalized.appKey, normalized.appSecret, normalized.tokenRefreshSkew, now)
 	calendarService := botcalendar.NewService(applicationTransport, applicationTokens, internalruntime.NewMessageIDGenerator(now))
 	meetingService := botmeeting.NewService(applicationTransport, applicationTokens, internalruntime.NewMessageIDGenerator(now))
+	dynamicCardTransport, err := dcinternal.NewTransport(dcinternal.TransportOptions{
+		AppKey:         normalized.appKey,
+		AppSecret:      normalized.appSecret,
+		ConnectTimeout: normalized.connectTimeout,
+		RequestTimeout: normalized.requestTimeout,
+		RefreshSkew:    normalized.tokenRefreshSkew,
+		HTTPClient:     normalized.httpClient,
+	})
+	if err != nil {
+		return nil, err
+	}
+	dynamicCard := dynamiccard.NewService(dynamicCardTransport)
 	dispatcher := events.NewDispatcher(events.Options{
 		Observer: normalized.realtime.resolvedObserver(),
 		OnError:  normalized.realtime.OnError,
@@ -88,7 +102,7 @@ func newClientWithOptions(cfg Config, options clientOptions) (*Client, error) {
 	})
 	return &Client{
 		Bot: bot.Scope{
-			Calendar: calendarService, IM: im.Service{Message: message, Group: group, File: file, Menu: robot.NewMenuService(transportClient, tokens)}, Meeting: meetingService, MessageSummary: summary, Robot: robotService,
+			Calendar: calendarService, IM: im.Service{Message: message, Group: group, File: file, Menu: robot.NewMenuService(transportClient, tokens), DynamicCard: dynamicCard}, Meeting: meetingService, MessageSummary: summary, Robot: robotService,
 			Events: dispatcher, Webhook: webhookService, WebSocket: websocketService,
 		},
 		User:              userScope,

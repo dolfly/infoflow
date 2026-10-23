@@ -629,12 +629,37 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 
 用户接口使用 UGate/Robot2C headers 和配置的独立 base URL；空 token、参数非法为 `ConfigError`，平台 envelope 的 `code`、嵌套业务码失败为 `BusinessError`，无法解析为 `MalformedResponseError`。涉及创建、更新、删除或发起会议的接口会改变真实资源，调用方应使用已获批准的目标并自行清理。
 
-## Bot 动态卡基础层（`bot/dynamiccard`）
+## Bot 动态卡（`bot/dynamiccard`）
 
-动态卡（AI dynamic message，scheme `"1"`）本交付单元只提供不依赖 `client.Bot` 的
-纯基础层：内容与组件模型、响应判定、错误模型、本地预检和标识符类型。
-`Send` / `CreateStream` / `Update` / `Ack` 尚未暴露，`client.Bot` 没有动态卡入口；
-后续交付单元会在该入口上接入本层。基础层不发起网络请求、不读写凭据。
+动态卡（AI dynamic message，scheme `"1"`）由公开包 `bot/dynamiccard` 承载，并通过
+`client.Bot.IM.DynamicCard` 暴露发送能力：内容与组件模型、响应判定、错误模型、
+本地预检和标识符类型均在 `bot/dynamiccard` 中，网络与 token 细节收在
+`internal/dynamiccard`。`Send` 已可用；流式（`CreateStream`）、更新（`Update`）
+和回执（`Ack`）由后续交付单元补齐。基础层模型本身不发起网络请求、不读写凭据。
+
+### 发送（`client.Bot.IM.DynamicCard.Send`）
+
+`Send(ctx context.Context, request dynamiccard.SendRequest) (dynamiccard.CardRef, error)`
+向 qyopenapi profile 的 `POST /app/message/sendUnifiedMsg` 发送一条动态消息：
+
+- 目标二选一：`ToUser` 与 `GroupID` 必须且只能有一个非空白；SDK 据此写
+  `message.header.toType`（`SINGLE` / `GROUP`）与 `message.header.toId`
+  （`{"toUser":...}` 或 `{"groupId":...}`）。
+- 固定字段：`message.header.msgType="INTERACTIVE"`、`message.header.role="robot"`、
+  `message.contents.scheme="1"`。
+- `SessionID` 非空时原样写入 `message.header.extra.sessionId`；为空时省略 `extra`。
+- `Content` 必填且组件非空，发送前执行 `ValidateContent`（P0/P1）；本地失败返回
+  `validation` 类 `DynamicCardError`，不发起请求。
+- `Raw` 只补充 SDK 未设置的字段：同名已知字段优先，对象逐层合并，`toId` 完全由
+  SDK 派生；非法 raw JSON 在本地拒绝。
+- 结果 `CardRef` 的 `CardID` 取 `data.data.extra.card_id`，缺失时回退
+  `data.data.card_id`，仍缺失则返回 `server` 类 `DynamicCardError` 并保留原始响应；
+  `MsgKey` 取 `data.data.partial.msgkey`，`MsgSeqID`/`MessageID`/`CTime` 取
+  `data.data.msgseqid`/`messageid`/`ctime`，全部按字符串无损输出（19 位 ID 不丢位）。
+- 发送不自动重试，包括 `6001` 与 `9001`；失败按 `DynamicCardError` 分类返回。
+- 动态卡 transport 自行解析 base URL：`INFOFLOW_DYNAMIC_CARD_BASE_URL` 环境变量覆盖
+  默认生产地址，不复用 `Config.BaseURL`；token 走 `POST /auth/app_access_token`，
+  header 使用 `Authorization: Bearer-{token}` 与 `X-OP-ACCESS-CHANNEL: go_sdk`。
 
 ### 内容与组件模型
 
@@ -890,6 +915,9 @@ HTTP 状态：
 
 | 类型/函数 | 字段（Go 类型；必填/约束） | 编码含义 |
 |-|-|-|
+| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
+| `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`、`message.contents`；raw 只补充未设置字段 |
+| `dynamiccard.CardRef` | `CardID`、`Secret`、`MsgKey`、`MsgSeqID`、`MessageID`、`CTime string`；`Raw json.RawMessage` | 发送结果；全部按字符串无损输出，`Secret` 敏感不得打印，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody` | `scheme`（空自动补 `"1"`）、`body` |
 | `dynamiccard.CardBody` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList` | `config`、`children` |
 | `dynamiccard.CardConfig` | `MaxWidthDesktop *int`；`Spacing *int`（可选） | `max_width_desktop`、`spacing` |

@@ -12,10 +12,27 @@
   prechecks (`ValidateContent`, 63,000 UTF-8 bytes, JSON depth 14, advisory
   warnings only), and the lossless `ID` type that stores 19-digit identifiers
   as `int64` and always serializes them as JSON strings. Additive: no existing
-  client method, type, wire field or JSON field name changes. The
-  client-scoped dynamic-card capability (`Send` / `CreateStream` / `Update` /
-  `Ack`) is not exposed yet — `client.Bot` has no dynamic-card entry point, and
-  those methods remain a later delivery unit.
+  client method, type, wire field or JSON field name changes. The client-scoped
+  dynamic-card capability is delivered by the bullets below.
+
+- Add `client.Bot.IM.DynamicCard.Send` for AI dynamic messages
+  (`POST /app/message/sendUnifiedMsg`, qyopenapi profile). Exactly one of
+  `ToUser` / `GroupID` must be non-blank and the SDK derives
+  `message.header.toType` / `message.header.toId` from it; `SessionID` is
+  passed through verbatim to `message.header.extra.sessionId` and is omitted
+  when empty; `msgType=INTERACTIVE`, `role=robot` and `contents.scheme="1"` are
+  fixed. `SendRequest.Raw` only supplements fields the SDK did not set
+  (known fields win at every level, and `header.toId` is fully SDK-derived, so
+  raw cannot inject the other target type). Local target/content validation,
+  including the 63,000-byte limit, fails with a `validation`
+  `DynamicCardError` without sending. The result `CardRef` exposes `CardID`,
+  `Secret`, `MsgKey`, `MsgSeqID`, `MessageID` and `CTime` as strings so a
+  19-digit `msgkey` keeps every digit; `Secret` is sensitive and must never be
+  logged. Sends are never retried automatically, including for `6001`/`9001`.
+  The dynamic-card transport resolves the qyopenapi base itself: the
+  `INFOFLOW_DYNAMIC_CARD_BASE_URL` environment variable overrides the
+  production default, and `Config.BaseURL` is not reused. Additive: no
+  existing method, type, wire field or JSON field name changes.
 
 - Fix `im.FileService.Upload` BOS objectKey safety. When `ObjectKey` is blank
   the SDK now generates a pure-ASCII `sdk-uploads/{yyyyMMdd}/{uuid}{ext}` key
