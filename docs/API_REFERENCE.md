@@ -539,7 +539,7 @@ if err := client.Bot.Events.On("group.text", handler); err != nil { log.Fatal(er
 
 - `NewReceiver(options webhook.Options) (*webhook.Receiver, error)`：创建框架无关接收器，不联网。`Dispatcher` 必填；`CheckToken`、`EncodingAESKey` 用于验签/解密；时间、去重容量、最大 body 和 `Executor` 可选。
 - `Service.NewReceiver(options webhook.Options) (*webhook.Receiver, error)`：同上，但自动使用 `client.Bot.Events` 和 Client 的诊断配置。
-- `Receiver.Handle(ctx context.Context, request webhook.Request) webhook.Response`：处理原始 HTTP 请求；`Request.Body` 必须是网络收到的完整字节，不能先由框架解析。支持 `application/x-www-form-urlencoded` 和 `text/plain`，返回 `Status` 与 `Body`，失败时可能返回 400、413 或 503。
+- `Receiver.Handle(ctx context.Context, request webhook.Request) webhook.Response`：处理原始 HTTP 请求；`Request.Body` 必须是网络收到的完整字节，不能先由框架解析。支持 `application/x-www-form-urlencoded` 和 `text/plain`，返回 `Status` 与 `Body`，失败时可能返回 400、413 或 503。表单信封优先取 `messageJson`，缺失时回退到 XML `message`；卡片事件（精确 `EventType=INTERACTIVE_MSG_CARD_EVENT`）使用 `card_id:EventId` 去重 10 分钟，并在业务 handler 之前返回 200，默认 executor 下异步分发。
 - `Receiver.Dispatcher() *events.Dispatcher`：取得共享 dispatcher，不联网。
 - `Service.Register(ctx context.Context, registration webhook.Registration) (webhook.RegistrationResult, error)`：切换平台到 Webhook；`POST /imRobot/updateReCallUrl`，JSON `{"recallUrl":"https://example.test/callback","token":"token","encodingAesKey":"aes-key","receiveMsgState":1}`；要求 URL 是无用户名的绝对 HTTPS URL，Token 和 AES key 非空。`Registration` 没有 JSON tag，SDK 使用内部 wire struct 映射字段。
 
@@ -634,8 +634,9 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 动态卡（AI dynamic message，scheme `"1"`）由公开包 `bot/dynamiccard` 承载，并通过
 `client.Bot.IM.DynamicCard` 暴露发送与更新能力：内容与组件模型、响应判定、错误模型、
 本地预检和标识符类型均在 `bot/dynamiccard` 中，网络与 token 细节收在
-`internal/dynamiccard`。`Send` 与 `Update` 已可用；流式（`CreateStream`）和回执
-（`Ack`）由后续交付单元补齐。基础层模型本身不发起网络请求、不读写凭据。
+`internal/dynamiccard`。`Send`、`Update` 与卡片事件接收已可用；流式
+（`CreateStream`）和回执（`CardEventAck`）由后续交付单元补齐。基础层模型本身不发起
+网络请求、不读写凭据。
 
 ### 发送（`client.Bot.IM.DynamicCard.Send`）
 
@@ -682,6 +683,30 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   `1010` → `stream_state`，`Message` 必含「请先 finish 流式消息」，
   并在响应携带时填充 `CurrentSequence` / `CurrentContent`。
 - 更新不自动重试，也不自动 finish 流式消息（finish 属于业务决策）。
+
+### 事件接收（`client.Bot.Webhook.NewReceiver` + `client.Bot.Events.OnCardEvent`）
+
+交互卡片事件复用现有 Webhook 接收链路，不新增 HTTP 入口：
+
+- 解析优先级：表单 `messageJson` > 表单 `message`（XML 信封，兼容 `<Encrypt>` /
+  `<encrypt>`）> `text/plain` 原始密文；`messageJson` 存在时 `message` 被忽略。
+- 信封必须携带 `Encrypt`；解密为 AES-128-ECB / PKCS5，密钥是
+  `EncodingAESKey + "=="` 的 URL-safe Base64 解码结果（16 字节），密文为 URL-safe
+  Base64。解密后先按 JSON、再按 XML 解析。
+- 外层 `EventType` **精确等于** `INTERACTIVE_MSG_CARD_EVENT` 时进入卡片事件分支
+  （区分大小写，且优先于群/私聊消息分支）；归一化为 `dynamiccard.CardEvent`。
+- 去重键 `card_id + ":" + EventId`，TTL 10 分钟；重复事件返回 200 `success` 且不再
+  分发。
+- 返回 200 在解密、解析、去重之后、业务处理之前：默认 executor 下事件交给 goroutine
+  异步分发，handler 不阻塞响应；注入 `CallbackExecutor` 时由调用方控制调度。
+- 非法帧（`EventData` / `card_id` 缺失、`current_msg_content` 或 `client_context`
+  结构错误）丢弃、记录错误并仍返回 200。
+- 路由键 `event.interactive_msg_card_event`，同时触发 `event.*` 与 `*`；
+  `client.Bot.Events.OnCardEvent(handler)` 注册强类型 handler。响应不是 ACK，SDK
+  不调用事件中心 ACK（`CardEventAck` 未实现）。
+- 安全：不记录事件明文、密文、token 或 `encodingAesKey`；`current_msg_content`
+  可能很大，完整帧不得整体打印。多实例下进程内去重只能降低重复率，业务仍需按
+  `EventId` 自行幂等。
 
 ### 内容与组件模型
 
@@ -931,7 +956,7 @@ HTTP 状态：
 
 `websocket.SessionOptions` 的字段为：`Gateway string`、`EndpointTimeout time.Duration`、`HTTPClient *http.Client`、`Dispatcher *events.Dispatcher`、`EndpointAllocator`、`Dialer`、`Registrar`、`Scheduler`、`Observer`、`Diagnostics`、`OnError`、`ConnectDomain`、`XSource`（可选，默认 `go_sdk`，显式前缀归一为 `{prefix}_go_sdk`，已带后缀的完整值原样保留）；`ConnectTimeout`、`WriteTimeout`、`ReconnectInterval`、`AutoRegisterDelay time.Duration`（非负）；`MaxReconnectAttempts *int`（nil 使用默认策略）；`HeartbeatInterval time.Duration`；`AutoAck *bool`、`AutoRegister *bool`（nil 默认 true，可显式 false）；`Queues websocket.QueueCapacities`（其 `Control`、`Receive`、`Send`、`Callback`、`Writer` 均为 `int`，零取默认值，负数非法）；`Jitter websocket.JitterFunc`（可选，接收 `max time.Duration` 并返回 `[0,max]` 延迟）；`TokenReader io.Reader`、`LookupEnv func(string)(string,bool)`、`Now func() time.Time`（可选）。这些字段控制本地 session，不编码成平台 API body。`websocket.Frame` 是生成的 protobuf alias，使用 `EncodeFrame`/`DecodeFrame`；`Session.SendData` 的 payload 是 `any`，SDK 用 JSON 编码，nil 编成 `{}`。
 
-`events.Event` 字段为 `Type string`、`ChatType events.ChatType`、`MessageType string`、`EventType string`、`TriggerType string`、`Timestamp time.Time`；`Payload()` 返回 `map[string]any` 防御性拷贝，`RawPayload()` 返回 `[]byte` 防御性拷贝。`events.Options` 字段为 `Observer`、`Diagnostics`、`OnError` 回调和 `Now func() time.Time`。`events.SummaryEventOptions` 只有 `IncludeRaw bool`；`SummaryEventResult` 字段为 `Type`、`EventType`、`Outcome string`，`Correlation SummaryCorrelation`，`Subjects []SummarySubject`，`SubjectSummaries []SummarySubjectSummary`，`HasMore *bool`，`NextBaseMsgID string`，`Events []SummaryEventItem`，`Statistics SummaryStatistics`，`Text string`，`Diagnostics SummaryDiagnostics`，`RawPayload json.RawMessage`。其中 `SummarySubject{Title, Abstract, Scheme string}`、`SummarySubjectSummary{Title, Abstract string}`、`SummaryEventItem{Topic, Summary, Reason string}`、`SummaryCorrelation{Kind, ID string}`、`SummaryDiagnostics{Code, Message, LogID string}`、`SummaryStatistics{EventCount int, SessionCount *int, MessageCount *int}`；`RawPayload` 仅在 `IncludeRaw=true` 时填充。
+`events.Event` 字段为 `Type string`、`ChatType events.ChatType`、`MessageType string`、`EventType string`、`TriggerType string`、`Timestamp time.Time`；`Payload()` 返回 `map[string]any` 防御性拷贝，`RawPayload()` 返回 `[]byte` 防御性拷贝。`events.Options` 字段为 `Observer`、`Diagnostics`、`OnError` 回调和 `Now func() time.Time`。`Dispatcher.OnCardEvent(handler)` 在 `event.interactive_msg_card_event` 路由注册强类型 `dynamiccard.CardEvent` handler 并返回幂等清理函数；归一化失败通过 `OnError` 上报，不记录原始帧。`events.SummaryEventOptions` 只有 `IncludeRaw bool`；`SummaryEventResult` 字段为 `Type`、`EventType`、`Outcome string`，`Correlation SummaryCorrelation`，`Subjects []SummarySubject`，`SubjectSummaries []SummarySubjectSummary`，`HasMore *bool`，`NextBaseMsgID string`，`Events []SummaryEventItem`，`Statistics SummaryStatistics`，`Text string`，`Diagnostics SummaryDiagnostics`，`RawPayload json.RawMessage`。其中 `SummarySubject{Title, Abstract, Scheme string}`、`SummarySubjectSummary{Title, Abstract string}`、`SummaryEventItem{Topic, Summary, Reason string}`、`SummaryCorrelation{Kind, ID string}`、`SummaryDiagnostics{Code, Message, LogID string}`、`SummaryStatistics{EventCount int, SessionCount *int, MessageCount *int}`；`RawPayload` 仅在 `IncludeRaw=true` 时填充。
 
 ### Bot 动态卡类型（`bot/dynamiccard`）
 
@@ -942,6 +967,9 @@ HTTP 状态：
 | `dynamiccard.CardRef` | `CardID`、`Secret`、`MsgKey`、`MsgSeqID`、`MessageID`、`CTime string`；`Raw json.RawMessage` | 发送结果；全部按字符串无损输出，`Secret` 敏感不得打印，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.UpdateRequest` | `CardID string`（必填）；`UpdateType dynamiccard.UpdateType`（`full`/`element`）；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填）；`CurrentContent *dynamiccard.DynamicCardContent`（可选基线） | `card_id`、`update_type`、`card_content` 或 `updates`；永不输出 `sequence` |
 | `dynamiccard.UpdateResult` | `CardID string`；`Sequence int64`；`Message string`；`Warnings []dynamiccard.Warning`；`Raw json.RawMessage` | 更新结果；`Sequence=0` 且含 `sequence_missing` 告警表示响应缺省，`RawJSON()` 为防御性拷贝 |
+| `dynamiccard.CardEvent` | `EventType`、`DeliverType`、`EventID`、`LogID`、`CreateTime string`；`CardID string`；`CurrentSequence int64`；`CurrentContent *dynamiccard.DynamicCardContent`；`MsgBaseMsgID`、`MsgMsgID2`、`SessionID`、`ChatID`、`FromID`、`FromUserID`、`FromUserName`、`ElementID`、`ActionType`、`ActionValue string`；`ChatType int64`；`ClientContext []map[string]dynamiccard.ClientContextValue`；`Raw json.RawMessage` | 归一化事件；19 位 ID 为字符串，`ClientContext` 保留 string / string[] 形状，`RawJSON()` 为防御性拷贝且不得整体打印 |
+| `dynamiccard.ClientContextValue` | `Text string` 或 `Values []string` | `client_context` 的单个值：序列化为字符串或字符串数组 |
+| `dynamiccard.CardEventError` | `Field string`；`Reason string` | `NormalizeCardEvent` 的强类型错误，不携带事件体或密文 |
 | `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody` | `scheme`（空自动补 `"1"`）、`body` |
 | `dynamiccard.CardBody` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList` | `config`、`children` |
 | `dynamiccard.CardConfig` | `MaxWidthDesktop *int`；`Spacing *int`（可选） | `max_width_desktop`、`spacing` |
@@ -959,7 +987,7 @@ HTTP 状态：
 | `dynamiccard.Warning` | `Code string`；`Message string` | `ValidateContent` 的 advisory 结果，不阻塞请求 |
 | `dynamiccard.ID` | 内部 `int64`；`NewID`、`ParseID`、`Int64()`、`String()` | 序列化为 JSON 字符串；反序列化接受数字、字符串和 `null` |
 
-`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` 均为本地模型与预检辅助，不产生独立请求字段。
+`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` 均为本地模型与预检辅助，不产生独立请求字段。`dynamiccard.CardEventType`、`dynamiccard.CardEventRoute`、`dynamiccard.IsCardEvent` 与 `dynamiccard.NormalizeCardEvent(payload, raw)` 是事件接收常量与归一化入口，不直接编码为请求；`Dispatcher.OnCardEvent` 为其强类型注册封装。
 
 ### User 请求与结果类型
 

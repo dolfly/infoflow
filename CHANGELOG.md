@@ -53,6 +53,27 @@
   and updates are never retried automatically. Additive: no existing method,
   type, wire field or JSON field name changes.
 
+- Receive interactive card events through the existing Webhook receiver. An
+  encrypted `messageJson` envelope or the new `message` XML fallback is
+  decrypted (AES-128-ECB / PKCS5; the key is the URL-safe Base64 decoding of
+  `EncodingAESKey + "=="`) and parsed as JSON with an XML fallback. A frame
+  whose `EventType` is exactly `INTERACTIVE_MSG_CARD_EVENT` is normalized into
+  `dynamiccard.CardEvent` (19-digit `msg_sbasemsgid`, `chat_id` and `from_id`
+  are carried as strings; `client_context` keeps its string-or-string-array
+  shape), deduplicated on `card_id + ":" + EventId` for 10 minutes, and
+  dispatched on the `event.interactive_msg_card_event` route (`event.*` and `*`
+  included) through the new `Dispatcher.OnCardEvent`. The receiver returns HTTP
+  200 `success` after decryption/parsing/dedupe and before business handlers
+  run: with the default executor card-event work is handed to a goroutine, so
+  the response never blocks on a handler, while an injected
+  `CallbackExecutor` keeps control of scheduling. An invalid frame (`EventData`
+  or `card_id` missing, malformed content) is discarded with an error report
+  and still returns 200; a duplicate returns 200 without a second dispatch.
+  The response is not an ACK and never calls the event-center ACK; event
+  bodies, ciphertext, tokens and `encodingAesKey` are never logged.
+  `CardEventAck` is not implemented. Additive: no existing method, route or
+  wire field changes.
+
 - Fix `im.FileService.Upload` BOS objectKey safety. When `ObjectKey` is blank
   the SDK now generates a pure-ASCII `sdk-uploads/{yyyyMMdd}/{uuid}{ext}` key
   instead of letting the platform fall back to `FileName`; a non-ASCII file
