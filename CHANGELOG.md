@@ -34,6 +34,25 @@
   production default, and `Config.BaseURL` is not reused. Additive: no
   existing method, type, wire field or JSON field name changes.
 
+- Add `client.Bot.IM.DynamicCard.Update` for the AI dynamic-card update route
+  (`POST /interactive/message/update`, qyopenapi profile). `UpdateType` is a
+  discriminated input: `full` requires `CardContent` and forbids `Updates`;
+  `element` requires complete components carrying `type` + `id`, a globally
+  unique id set within the request and no ancestor/descendant pair, and forbids
+  `CardContent`. Neither mode can produce a `sequence` field. Local validation
+  covers structure and request-internal rules; the optional `CurrentContent`
+  baseline additionally checks target existence, unchanged component type,
+  cross-level ancestor/descendant conflicts and container-children
+  completeness (a row/column replacement that drops baseline children yields a
+  non-blocking `container_children_missing` warning). A successful result
+  exposes `CardID` (falling back to the request value), `Sequence` (with a
+  `sequence_missing` warning when the platform omits it), `Message`, `Warnings`
+  and `Raw`. A `1010` response is classified `stream_state`, its message
+  contains `请先 finish 流式消息`, and `CurrentSequence`/`CurrentContent` are
+  populated when present. `1001` maps to `validation`, `3003` to `ownership`,
+  and updates are never retried automatically. Additive: no existing method,
+  type, wire field or JSON field name changes.
+
 - Fix `im.FileService.Upload` BOS objectKey safety. When `ObjectKey` is blank
   the SDK now generates a pure-ASCII `sdk-uploads/{yyyyMMdd}/{uuid}{ext}` key
   instead of letting the platform fall back to `FileName`; a non-ASCII file

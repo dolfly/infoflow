@@ -632,10 +632,10 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 ## Bot 动态卡（`bot/dynamiccard`）
 
 动态卡（AI dynamic message，scheme `"1"`）由公开包 `bot/dynamiccard` 承载，并通过
-`client.Bot.IM.DynamicCard` 暴露发送能力：内容与组件模型、响应判定、错误模型、
+`client.Bot.IM.DynamicCard` 暴露发送与更新能力：内容与组件模型、响应判定、错误模型、
 本地预检和标识符类型均在 `bot/dynamiccard` 中，网络与 token 细节收在
-`internal/dynamiccard`。`Send` 已可用；流式（`CreateStream`）、更新（`Update`）
-和回执（`Ack`）由后续交付单元补齐。基础层模型本身不发起网络请求、不读写凭据。
+`internal/dynamiccard`。`Send` 与 `Update` 已可用；流式（`CreateStream`）和回执
+（`Ack`）由后续交付单元补齐。基础层模型本身不发起网络请求、不读写凭据。
 
 ### 发送（`client.Bot.IM.DynamicCard.Send`）
 
@@ -660,6 +660,28 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 - 动态卡 transport 自行解析 base URL：`INFOFLOW_DYNAMIC_CARD_BASE_URL` 环境变量覆盖
   默认生产地址，不复用 `Config.BaseURL`；token 走 `POST /auth/app_access_token`，
   header 使用 `Authorization: Bearer-{token}` 与 `X-OP-ACCESS-CHANNEL: go_sdk`。
+
+### 更新（`client.Bot.IM.DynamicCard.Update`）
+
+`Update(ctx context.Context, request dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)`
+向 `POST /interactive/message/update` 更新已有动态卡：
+
+- `UpdateType` 判别模式，且在类型层与请求字段互斥：
+  - `full`：`CardContent` 必填且组件非空，`Updates` 必须为空；发送前执行
+    `ValidateContent`（含 63,000 字节）。
+  - `element`：`Updates` 必填且非空，`CardContent` 必须为 nil；每项是**完整组件
+    对象**（顶层 `type` + `id`），嵌套组件同样必须带 `type` + `id`；同请求内全部
+    `id` 唯一，且不得出现祖先/后代同时更新。
+- 两种模式都**不产生 `sequence` 字段**；请求体也不会出现另一模式的字段。
+- 可选 `CurrentContent` 基线校验（仅 element）：目标 `id` 必须存在、组件原 `type`
+  不得改变、跨层级祖先/后代不得同时更新；替换 `row`/`column` 时若基线有子组件而
+  请求省略 `children`，返回 `container_children_missing` 告警但仍发送。
+- 成功结果：`CardID`（响应缺失时回填请求值）、`Sequence`（响应缺失时为 0 并附
+  `sequence_missing` 告警）、`Message`、`Warnings`、`Raw`。
+- 错误映射：`1001` → `validation`，`3003` → `ownership`，`9001` → `server`；
+  `1010` → `stream_state`，`Message` 必含「请先 finish 流式消息」，
+  并在响应携带时填充 `CurrentSequence` / `CurrentContent`。
+- 更新不自动重试，也不自动 finish 流式消息（finish 属于业务决策）。
 
 ### 内容与组件模型
 
@@ -915,9 +937,11 @@ HTTP 状态：
 
 | 类型/函数 | 字段（Go 类型；必填/约束） | 编码含义 |
 |-|-|-|
-| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
+| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)`；`Update(ctx, dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
 | `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`、`message.contents`；raw 只补充未设置字段 |
 | `dynamiccard.CardRef` | `CardID`、`Secret`、`MsgKey`、`MsgSeqID`、`MessageID`、`CTime string`；`Raw json.RawMessage` | 发送结果；全部按字符串无损输出，`Secret` 敏感不得打印，`RawJSON()` 为防御性拷贝 |
+| `dynamiccard.UpdateRequest` | `CardID string`（必填）；`UpdateType dynamiccard.UpdateType`（`full`/`element`）；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填）；`CurrentContent *dynamiccard.DynamicCardContent`（可选基线） | `card_id`、`update_type`、`card_content` 或 `updates`；永不输出 `sequence` |
+| `dynamiccard.UpdateResult` | `CardID string`；`Sequence int64`；`Message string`；`Warnings []dynamiccard.Warning`；`Raw json.RawMessage` | 更新结果；`Sequence=0` 且含 `sequence_missing` 告警表示响应缺省，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody` | `scheme`（空自动补 `"1"`）、`body` |
 | `dynamiccard.CardBody` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList` | `config`、`children` |
 | `dynamiccard.CardConfig` | `MaxWidthDesktop *int`；`Spacing *int`（可选） | `max_width_desktop`、`spacing` |
