@@ -131,7 +131,9 @@ Webhook 模式不建 session：用 `client.Bot.Webhook.NewReceiver` 创建 recei
 | 发 AI 动态卡（单聊 / 群聊） | `client.Bot.IM.DynamicCard.Send` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
 | 更新 AI 动态卡（全量 / 组件级） | `client.Bot.IM.DynamicCard.Update` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
 | 流式动态卡会话（enable / append / finish） | `client.Bot.IM.DynamicCard.NewStream` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
+| Markdown 片段渲染（@ / 颜色 / 代码块 / 表格 / 引用 / 按钮组 / Agent 流） | `dynamiccard.Markdown` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Markdown 渲染助手」 |
 | 接收 AI 动态卡交互事件 | `client.Bot.Webhook.NewReceiver` + `client.Bot.Events.OnCardEvent` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
+| 回执 AI 动态卡交互事件（sync / async） | `client.Bot.IM.DynamicCard.Ack` / `.AckEvent` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
 | 事件分发、实时接收 | `client.Bot.Events.On` / `client.Bot.Webhook.NewReceiver` / `client.Bot.WebSocket.NewSession` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot Events：事件分发」 |
 
 用户身份能力（`client.User.*`、`client.UserAuthorization`）与机器人消息总结
@@ -141,9 +143,15 @@ AI 动态卡（AI dynamic message，scheme `"1"`）通过 `client.Bot.IM.Dynamic
 发送单聊 / 群聊动态消息，通过 `.Update` 全量或按组件更新已有卡片，通过
 `.NewStream` 建立 create → enable → append → finish 的流式会话（完整快照、
 同卡串行、`sequence` 只用响应值覆盖），并可经现有 Webhook 链路与
-`client.Bot.Events.OnCardEvent` 接收用户交互事件；同时提供内容与组件模型、
-`DecodeResponse` 响应判定、`DynamicCardError` 错误模型、`ValidateContent`
-本地预检和 19 位 `ID` 类型。回执（`CardEventAck`）由后续交付单元补齐；见
+`client.Bot.Events.OnCardEvent` 接收用户交互事件，再用 `.Ack` / `.AckEvent` 按
+`sync` / `async` 语义回执（4 秒 / 10 分钟窗口、可选 toast 与组件级 `card_update`）；
+`SendRequest.At` / `.Reply` 与 `StreamOptions.At` / `.Reply` 支持群聊结构化 @ 与引用回复
+（`AtAgentIDs` 最多 10 个，`Transport` 可选 `header` / `body` / `both`，写入
+`message.header.extra.at` / `.reply` 和/或 `message.body` AT 节点，只在首次 send 生效），
+`StreamOptions.Raw` 复用发送的 raw 逃生口；`dynamiccard.Markdown` 提供 @、颜色、代码块、
+表格、引用、按钮组和 `agent-flow-stream` 的纯字符串渲染助手；同时提供内容与组件模型、
+`DecodeResponse` 响应判定、
+`DynamicCardError` 错误模型、`ValidateContent` 本地预检和 19 位 `ID` 类型。详见
 [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」。
 
 本语言暂不支持：单聊 `file` 消息发送（本地拒绝）。实时侧不提供 HTTP 框架适配器、通用任意

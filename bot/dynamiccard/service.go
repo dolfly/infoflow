@@ -18,8 +18,9 @@ type postTransport interface {
 // Service is the AI dynamic-card (scheme=1) capability exposed as
 // client.Bot.IM.DynamicCard. It reuses the qyopenapi base profile, app token,
 // new-route headers, envelope decision and unified error model from the
-// foundation layer. It never retries a send or update: those operations have no
-// platform idempotency key.
+// foundation layer. It never retries a send, update or card-event ACK: those
+// operations have no platform idempotency key. The streaming lifecycle retries
+// only the single 6001 rate-limit case its contract defines.
 type Service struct {
 	transport postTransport
 }

@@ -634,8 +634,8 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 动态卡（AI dynamic message，scheme `"1"`）由公开包 `bot/dynamiccard` 承载，并通过
 `client.Bot.IM.DynamicCard` 暴露发送与更新能力：内容与组件模型、响应判定、错误模型、
 本地预检和标识符类型均在 `bot/dynamiccard` 中，网络与 token 细节收在
-`internal/dynamiccard`。`Send`、`Update`、`NewStream` 流式会话与卡片事件接收已可用；
-回执（`CardEventAck`）由后续交付单元补齐。基础层模型本身不发起网络请求、不读写凭据。
+`internal/dynamiccard`。`Send`、`Update`、`NewStream` 流式会话、卡片事件接收与事件回执
+（`Ack`）均已可用。基础层模型本身不发起网络请求、不读写凭据。
 
 ### 发送（`client.Bot.IM.DynamicCard.Send`）
 
@@ -647,15 +647,41 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   （`{"toUser":...}` 或 `{"groupId":...}`）。
 - 固定字段：`message.header.msgType="INTERACTIVE"`、`message.header.role="robot"`、
   `message.contents.scheme="1"`。
-- `SessionID` 非空时原样写入 `message.header.extra.sessionId`；为空时省略 `extra`。
+- `SessionID` 非空时原样写入 `message.header.extra.sessionId`；`SessionID`、`At`、
+  `Reply` 都为空时省略 `extra`。
+- `At *dynamiccard.AtOptions`（可选）支持群成员 @（`AtUserIDs`）、群机器人 @
+  （`AtAgentIDs`，最多 `MaxAtAgentIDs`=10）和 @全体（`AtAll`）。`Transport` 选择写入
+  位置：`AtTransportHeader` / `AtTransportBody` / `AtTransportBoth`（空值默认 `both`）。
+  header 形式写入 `message.header.extra.at`，且始终同时输出 `atAll` 与 `atUserIds`
+  （`AtUserIDs` 为 nil 时输出 `[]`，不会输出 null）。body 形式写入与 `contents` 同级的
+  `message.body`，节点为 `{"type":"AT","atall":<bool>,"atuserids":[...],"atagentids":[...]}`：
+  空名单省略对应 key，`atall` 始终输出；`AtAll=true` 时只输出
+  `{"type":"AT","atall":true}`。`AtUserIDs` / `AtAgentIDs` 中的空白元素、超过 10 个
+  机器人、`AtAll` 与任一成员/机器人名单同时设置、非法 `Transport` 都在本地返回
+  `validation`，不发请求。Go 的强类型字段使 `atAll` 非 bool、元素非 string 不可表达。
+- 写入 body 形式时，若 `Raw` 已提供数组形式的 `raw.message.body`，SDK 保留该数组并把
+  AT 节点追加到末尾；该位置不是数组时本地返回 `validation`。没有 `At` 时不输出
+  `message.body`。
+- `Reply *dynamiccard.ReplyOptions`（可选）写入 `message.header.extra.reply`；
+  `MessageID` 必填且始终以字符串发送（19 位 ID 不丢精度），空白时本地返回
+  `validation`；`FormatReplyMessageID` 可把数字 ID 转成该字符串形式，负数或超出
+  IEEE-754 安全整数范围（`MaxSafeReplyMessageID`）时本地拒绝。`Digest` /
+  `SenderName` 为空时不输出对应 key。
+- `At` / `Reply` 只影响首次 `sendUnifiedMsg`；后续 enable / append / finish / update
+  不能修改消息 header。`SessionID`、`At`、`Reply` 同时存在时三者全部保留。
 - `Content` 必填且组件非空，发送前执行 `ValidateContent`（P0/P1）；本地失败返回
   `validation` 类 `DynamicCardError`，不发起请求。
 - `Raw` 只补充 SDK 未设置的字段：同名已知字段优先，对象逐层合并，`toId` 完全由
-  SDK 派生；非法 raw JSON 在本地拒绝。
+  SDK 派生；强类型 `At` / `Reply` 与 raw 同路径冲突时强类型字段优先，raw 只能补充
+  其中未知的子字段；非法 raw JSON 在本地拒绝。无 `At` / `Reply` 时请求体与旧版完全
+  一致。
 - 结果 `CardRef` 的 `CardID` 取 `data.data.extra.card_id`，缺失时回退
   `data.data.card_id`，仍缺失则返回 `server` 类 `DynamicCardError` 并保留原始响应；
-  `MsgKey` 取 `data.data.partial.msgkey`，`MsgSeqID`/`MessageID`/`CTime` 取
-  `data.data.msgseqid`/`messageid`/`ctime`，全部按字符串无损输出（19 位 ID 不丢位）。
+  `MessageID` 依次取 `data.data.partial.data.messageid`、`data.data.messageid` /
+  `message_id`、`partial.data.msgid` / `msg_id`，最后回退 `partial.msgkey`（按十进制
+  字符串输出）；`MsgSeqID` / `CTime` 同样优先 `partial.data.*`，再取顶层
+  `msgseqid` / `msg_seq_id` 与 `ctime` / `c_time`。null 或缺省值会被跳过，不会变成
+  `"null"` / `"<nil>"`；全部按字符串无损输出（19 位 ID 不丢位）。
 - 发送不自动重试，包括 `6001` 与 `9001`；失败按 `DynamicCardError` 分类返回。
 - 动态卡 transport 自行解析 base URL：`INFOFLOW_DYNAMIC_CARD_BASE_URL` 环境变量覆盖
   默认生产地址，不复用 `Config.BaseURL`；token 走 `POST /auth/app_access_token`，
@@ -693,6 +719,10 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   `Sequence=1`，**不自动 enable**。
 - `ThrottleMs *int`：nil 默认 `1000`，`0` 关闭节流（用 `dynamiccard.Int(0)` 显式关闭）；
   负数本地拒绝。
+- `At` / `Reply` / `Raw` 只作用于 create 阶段那次 `sendUnifiedMsg`：`At`、`Reply`
+  分别写入 `message.header.extra.at` / `.reply`，校验规则与 `Send` 完全一致；
+  `Raw` 复用 `SendRequest.Raw` 的补充语义（已知字段优先，强类型 `At` / `Reply`
+  优先）。create 成功后无法再修改消息 header。
 - `Enable(ctx, content)`：`POST /interactive/message/modifyStreaming`，
   `action="enable"`、`streaming_elements` 至少一项且目标必须是 markdown；空 `content`
   复用当前快照。成功后 `streaming`。重复 enable 由服务端 `1010` 兜底并进入 `failed`，
@@ -702,7 +732,9 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   空 delta 不发请求，混用 `Append` 时以完整快照覆盖内部快照。
 - `Finish(ctx, body, options)`：`action="finish"`，`body` 只含 `children`，**永不输出
   `scheme`**；存在 `agent-flow-stream` 结构（含 markdown content 内的 JSON 骨架）时把
-  `status` 置为 `completed`；`body` 为 nil 或空时使用当前快照；`options.DelayMs > 0`
+  `status` 置为 `completed`；markdown 内容中的 `agent-flow-stream` 围栏头同样只把首个
+  `status="..."` 改为 `status="completed"`，缩进与其他字节保持不变；
+  `body` 为 nil 或空时使用当前快照；`options.DelayMs > 0`
   先按毫秒等待再发送；已 `finished` 再调用返回幂等结果且不发请求。
 - 同卡串行、跨卡并行：同一 `cardId` 的 append/enable/finish 串行（进程内），
   节流窗口内的多次 `Append` 合并为一次并只发最新快照，每个等待者以覆盖它的那次
@@ -754,11 +786,67 @@ _, err = stream.Finish(ctx, nil, dynamiccard.FinishOptions{DelayMs: 4000})
 - 非法帧（`EventData` / `card_id` 缺失、`current_msg_content` 或 `client_context`
   结构错误）丢弃、记录错误并仍返回 200。
 - 路由键 `event.interactive_msg_card_event`，同时触发 `event.*` 与 `*`；
-  `client.Bot.Events.OnCardEvent(handler)` 注册强类型 handler。响应不是 ACK，SDK
-  不调用事件中心 ACK（`CardEventAck` 未实现）。
+  `client.Bot.Events.OnCardEvent(handler)` 注册强类型 handler。Webhook 响应本身不是 ACK，
+  业务语义回执需另调 `client.Bot.IM.DynamicCard.Ack`（见下一节）。
 - 安全：不记录事件明文、密文、token 或 `encodingAesKey`；`current_msg_content`
   可能很大，完整帧不得整体打印。多实例下进程内去重只能降低重复率，业务仍需按
   `EventId` 自行幂等。
+
+### 事件回执（`client.Bot.IM.DynamicCard.Ack`）
+
+`Ack(ctx context.Context, request dynamiccard.AckRequest) (dynamiccard.AckResult, error)`
+以独立 HTTP 调用 `POST /interactive/message/card_event_ack` 回执一次交互事件；
+`AckEvent(ctx, event dynamiccard.CardEvent, ackData dynamiccard.AckData)` 是它的
+`CardEvent` 快捷形式（只取 `CardID` / `EventID`，不会从事件的
+`CurrentContent` 自动推导 `card_update`）。两者都不是 Webhook 响应，也不使用事件中心
+ACK token。
+
+- 请求体固定为 `{card_id, event_id, ack_data:{code, mode, toast?, card_update?}}`，
+  `ack_data` 始终是 JSON 对象而不是字符串。
+- `AckModeSync`（`sync`）：业务已在 ACK 前完成，可带 `toast` 与可选 `card_update`。
+  `AckModeAsync`（`async`）：只表达「已受理」，`code` 必须为 `0`，`card_update` 一律
+  本地拒绝，`toast` 不得暗示业务已完成。
+- `card_update` 等同更新请求去掉 `card_id` / `sequence`：`full` 要求 `scheme="1"` 的
+  `CardContent` 且不含 `updates`；`element` 要求完整组件（`type` + `id`）、同请求 id
+  唯一、不得祖先/后代同时出现。`CardUpdate` 的 JSON 编码在类型层就不输出
+  `card_id` / `sequence`。
+- 本地校验矩阵（全部返回 `validation`，不发请求）：`cardId` / `eventId` 空白、
+  `ackData` 缺失（`mode` 缺失即视为缺失）、`mode` 非 `sync`/`async`、`code != 0` 且
+  `async`、`code != 0` 且无 `toast`、`code != 0` 且带 `card_update`、`async` 带
+  `card_update`、`toast` 无 `content`、`toast.level` 非法、`card_update` 的
+  `update_type` 与内容不匹配、`element` 更新项缺 `type`/`id`。
+- 4 秒 / 10 分钟窗口以 `AckRequest.ReceivedAt`（事件接收时刻，零值表示「刚刚」）起算，
+  返回值带 `AgeMs`：`sync` 且 `AgeMs > 4000` 仍发送并附 `ack_window_exceeded_toast_suppressed`
+  告警（平台应用 `card_update` 但不下发 toast）；`async` 超 4 秒默认仍发送并由服务端
+  返回 `1011`，`StrictWindow=true` 时本地直接拒绝；`AgeMs > 600000` 一律本地拒绝，
+  返回 `ack_expired` 且不发请求。
+- 结果 `AckResult`：`Accepted` 等价于 `code == 0`；`AlreadyProcessed` 表示平台返回
+  `ack already processed`，仍视为成功（该次 `toast` / `card_update` 不生效）；
+  `Sequence` 仅在应用了 `card_update` 时存在；`ProceedWithBusiness` **仅** `async` 且
+  成功时为 `true`，其余一律 `false`；失败时仍填充 `Mode`、`AgeMs`、`Message` 与 `Raw`。
+- 错误映射：`1001` → `validation`，`1010` → `stream_state`（不携带 `current_*` 字段，
+  本次 `toast` 与 `card_update` 均不下发），`1011` → `ack_expired`（保留平台原始
+  message，两种 `card event ack window closed` 文案都归入此类别），`3003` →
+  `ownership`，`9001` → `server`，`401` → `auth`，网关字符串 code → `gateway`
+  （不当作成功）。
+- 回执不自动重试（包括 `9001`）；幂等键 `card_id + event_id` 由平台保证生效一次，
+  业务仍需按 `EventId` 自行保证只执行一次业务。
+
+```go
+result, err := client.Bot.IM.DynamicCard.AckEvent(ctx, event, dynamiccard.AckData{
+    Code:  0,
+    Mode:  dynamiccard.AckModeSync,
+    Toast: &dynamiccard.AckToast{Level: dynamiccard.AckToastLevelSuccess, Content: "已提交"},
+    CardUpdate: &dynamiccard.CardUpdate{
+        UpdateType: dynamiccard.UpdateTypeElement,
+        Updates:    dynamiccard.ComponentList{dynamiccard.NewMarkdown("desc", "已提交")},
+    },
+})
+if err != nil { return err }
+if result.AlreadyProcessed {
+    // 平台已处理过该事件；本次 toast / card_update 未生效。
+}
+```
 
 ### 内容与组件模型
 
@@ -782,11 +870,60 @@ _, err = stream.Finish(ctx, nil, dynamiccard.FinishOptions{DelayMs: 4000})
 - 可选字段用指针表达显式零值：`dynamiccard.Bool(v)`、`dynamiccard.Int(v)`；未设置时
   省略，显式 `false` / `0` 会保留。`RadioValue` 同时支持单选字符串和多选数组，
   同时设置时 `Multiple` 优先。
+- 引用回复的数字 ID：`dynamiccard.FormatReplyMessageID(v int64)` 返回可直接赋给
+  `ReplyOptions.MessageID` 的十进制字符串；负数或大于
+  `dynamiccard.MaxSafeReplyMessageID`（`2^53-1`）时返回 `validation` 错误，19 位 ID
+  请直接使用字符串形式。
 - 枚举常量：`ButtonMethodDataSubmit` / `ButtonMethodQuery` / `ButtonMethodJSSDK`；
   `ButtonStylePrimary` / `ButtonStyleSuccess` / `ButtonStyleDanger`；`ButtonWidthWrap`；
   `DirectionRow` / `DirectionColumn`。
 - `ButtonAction.UnmarshalJSON` 同时接受文档的字符串数组和单字符串两种 `views` 形式。
   `column` 不支持 `wrap`，解码时丢弃该字段。
+
+### Markdown 渲染助手（`dynamiccard.Markdown`）
+
+`var Markdown = dynamiccard.MarkdownHelper{}` 是与语言无关的 markdown 语法片段纯字符串
+渲染助手（无网络、无状态）。每个方法返回 `(string, error)`，参数非法时返回 `validation`
+类 `DynamicCardError`；输出字节与跨语言 markdown spec 一致：
+
+- `AtUser(userID)` → `@userId`；`AtAgent(agentID)` 接受 string 或安全非负整数 →
+  `@agentId`；`AtAll()` → `@all`。
+- `Color(text, color)` → `<font color="red">text</font>`，颜色仅限
+  `MarkdownColorRed` / `Green` / `Gray` / `Blue` / `Orange`。
+- `Link(text, url)` → `[text](url)`；`Image(url, *MarkdownImageOptions)` →
+  `![alt](url "title")`（`Alt` / `Title` 为空时省略对应部分）。
+- `Divider()` → `---`。
+- `CodeBlock(language, code)` → 自适应反引号围栏（长度至少 3，且大于代码中最长反引号串
+  的长度）。
+- `Table(rows)` → 首行表头 + `| --- |` 分隔行；行数非空且每行列数必须一致。
+- `ReplyQuote(MarkdownReplyQuoteOptions)` → `reply` 围栏块，`s_basemsgid` 与
+  `SenderName` 必填，`MsgID2` / `SimType` 可选；属性值转义 `"`，摘要不得包含三连
+  反引号。
+- `ButtonGroup(buttons, *MarkdownButtonGroupOptions)` → `[::button-group ...]` 块，
+  `Layout` 取 `flow` / `equant` / `vertical` / `banner`，`GapH` / `GapV` / `Radius`
+  非负；每个按钮必须有非空 `Label` 和至少一个事件字段，`OpenType` 取
+  `MarkdownOpenTypeN` / `S` / `A` / `B`。
+- `AgentFlowStream(AgentFlowOptions)` → `agent-flow-stream` 围栏结构：头部
+  `status="streaming|completed"`、`thinking_expanded="true|false"`；块类型为
+  `AgentFlowBlockKindReasoning`（`:::reasoning`）或 `AgentFlowBlockKindTool`
+  （`:::tool name="..." status="..."`，`Input` / `Output` 序列化后以 `---` 分隔）。
+- `Join(parts ...string)` 过滤空串后用空行（`\n\n`）连接。
+
+`Bool` / `Float` 用于表达可选布尔/数值的显式零值（如 `ThinkingExpanded`、`Radius`）。
+
+```go
+body, err := dynamiccard.Markdown.AgentFlowStream(dynamiccard.AgentFlowOptions{
+    ThinkingExpanded: dynamiccard.Bool(true),
+    Blocks: []dynamiccard.AgentFlowBlock{
+        {Kind: dynamiccard.AgentFlowBlockKindReasoning, Text: "先读文件"},
+        {Kind: dynamiccard.AgentFlowBlockKindTool, Name: "read_api",
+            Status: dynamiccard.AgentFlowToolStatusCompleted,
+            Input:  map[string]any{"file": "a.txt"},
+            Output: map[string]any{"result": "ok"}},
+    },
+})
+content, err := dynamiccard.Markdown.Join(body, "最终答案")
+```
 
 ### 响应判定
 
@@ -1014,12 +1151,14 @@ HTTP 状态：
 
 | 类型/函数 | 字段（Go 类型；必填/约束） | 编码含义 |
 |-|-|-|
-| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)`；`Update(ctx, dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)`；`NewStream(ctx, dynamiccard.StreamOptions) (*dynamiccard.DynamicCardStream, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
-| `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`、`message.contents`；raw 只补充未设置字段 |
+| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)`；`Update(ctx, dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)`；`NewStream(ctx, dynamiccard.StreamOptions) (*dynamiccard.DynamicCardStream, error)`；`Ack(ctx, dynamiccard.AckRequest) (dynamiccard.AckResult, error)`；`AckEvent(ctx, dynamiccard.CardEvent, dynamiccard.AckData) (dynamiccard.AckResult, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
+| `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`At *dynamiccard.AtOptions`（可选）；`Reply *dynamiccard.ReplyOptions`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`（`sessionId`/`at`/`reply`）、`message.contents`；raw 只补充未设置字段，强类型 at/reply 优先 |
+| `dynamiccard.AtOptions` | `AtAll bool`；`AtUserIDs []string`（header 中 nil 输出 `[]`）；`AtAgentIDs []string`（≤`MaxAtAgentIDs`=10，仅 body）；`Transport string`（`header`/`body`/`both`，空默认 `both`） | header：`message.header.extra.at`（`atAll` + `atUserIds`）；body：`message.body` AT 节点（`type`/`atall`/`atuserids`/`atagentids`，空名单省略、`atall` 始终输出）；空白元素、超限、`atAll` 冲突与非法 transport 本地拒绝 |
+| `dynamiccard.ReplyOptions` | `MessageID string`（必填，始终按字符串发送）；`Digest string`（空省略）；`SenderName string`（空省略） | `message.header.extra.reply`；19 位 ID 用字符串，`FormatReplyMessageID` 转换安全数字 ID |
 | `dynamiccard.CardRef` | `CardID`、`Secret`、`MsgKey`、`MsgSeqID`、`MessageID`、`CTime string`；`Raw json.RawMessage` | 发送结果；全部按字符串无损输出，`Secret` 敏感不得打印，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.UpdateRequest` | `CardID string`（必填）；`UpdateType dynamiccard.UpdateType`（`full`/`element`）；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填）；`CurrentContent *dynamiccard.DynamicCardContent`（可选基线） | `card_id`、`update_type`、`card_content` 或 `updates`；永不输出 `sequence` |
 | `dynamiccard.UpdateResult` | `CardID string`；`Sequence int64`；`Message string`；`Warnings []dynamiccard.Warning`；`Raw json.RawMessage` | 更新结果；`Sequence=0` 且含 `sequence_missing` 告警表示响应缺省，`RawJSON()` 为防御性拷贝 |
-| `dynamiccard.StreamOptions` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`；`InitialMarkdown string`；`ElementID string`（空默认 `desc`）；`ThrottleMs *int`（nil 默认 1000，`0` 关闭） | create 复用 `Send`：只构造 markdown 骨架，不自动 enable |
+| `dynamiccard.StreamOptions` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`；`At *dynamiccard.AtOptions`；`Reply *dynamiccard.ReplyOptions`；`InitialMarkdown string`；`ElementID string`（空默认 `desc`）；`ThrottleMs *int`（nil 默认 1000，`0` 关闭）；`Raw map[string]json.RawMessage` | create 复用 `Send`：只构造 markdown 骨架，不自动 enable；At/Reply/Raw 仅作用于 create 的首次 send |
 | `dynamiccard.DynamicCardStream` | 只读访问器 `CardID()`、`Sequence()`、`State()`、`ElementID()`、`ThrottleMs()`、`Snapshot()`、`StartedAt()`；方法 `Enable(ctx, content)`、`Append(ctx, snapshot)`、`AppendDelta(ctx, delta)`、`Finish(ctx, body, options)` | 流式会话；同卡串行 + latest-wins，`sequence` 只用响应值覆盖 |
 | `dynamiccard.StreamState` | `created` / `streaming` / `finished` / `expired` / `failed` | `State()` 返回值；60 分钟（`StreamLifetime`）后惰性转 `expired` |
 | `dynamiccard.StreamBody` | `Children dynamiccard.ComponentList` | finish 的 `body`；永不输出 `scheme` |
@@ -1028,10 +1167,21 @@ HTTP 状态：
 | `dynamiccard.CardEvent` | `EventType`、`DeliverType`、`EventID`、`LogID`、`CreateTime string`；`CardID string`；`CurrentSequence int64`；`CurrentContent *dynamiccard.DynamicCardContent`；`MsgBaseMsgID`、`MsgMsgID2`、`SessionID`、`ChatID`、`FromID`、`FromUserID`、`FromUserName`、`ElementID`、`ActionType`、`ActionValue string`；`ChatType int64`；`ClientContext []map[string]dynamiccard.ClientContextValue`；`Raw json.RawMessage` | 归一化事件；19 位 ID 为字符串，`ClientContext` 保留 string / string[] 形状，`RawJSON()` 为防御性拷贝且不得整体打印 |
 | `dynamiccard.ClientContextValue` | `Text string` 或 `Values []string` | `client_context` 的单个值：序列化为字符串或字符串数组 |
 | `dynamiccard.CardEventError` | `Field string`；`Reason string` | `NormalizeCardEvent` 的强类型错误，不携带事件体或密文 |
+| `dynamiccard.AckRequest` | `CardID string`、`EventID string`（必填非空白）；`AckData dynamiccard.AckData`（必填）；`ReceivedAt time.Time`（零值表示「刚刚」）；`StrictWindow bool` | `card_id`、`event_id`、`ack_data`；`ReceivedAt` / `StrictWindow` 只用于本地窗口判定，不编码 |
+| `dynamiccard.AckData` | `Code int64`；`Mode dynamiccard.AckMode`；`Toast *dynamiccard.AckToast`；`CardUpdate *dynamiccard.CardUpdate` | `ack_data.code` / `mode` / `toast` / `card_update` |
+| `dynamiccard.AckMode` | `AckModeSync`（`sync`）/ `AckModeAsync`（`async`） | `ack_data.mode` |
+| `dynamiccard.AckToast` | `Level string`（`AckToastLevelSuccess`/`Info`/`Warning`/`Error`，空省略表示 `info`）；`Content string`（必填） | `ack_data.toast.level` / `content` |
+| `dynamiccard.CardUpdate` | `UpdateType dynamiccard.UpdateType`；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填） | `ack_data.card_update`；JSON 编码永不输出 `card_id` / `sequence` |
+| `dynamiccard.AckResult` | `Accepted`、`AlreadyProcessed bool`；`CardID`、`EventID`、`Message string`；`Sequence *int64`；`Mode dynamiccard.AckMode`；`AgeMs int64`；`ProceedWithBusiness bool`；`Warnings []string`；`Raw json.RawMessage` | 回执结果；`AlreadyProcessed` 仍为成功，`ProceedWithBusiness` 仅 `async` 成功时为 `true`，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody` | `scheme`（空自动补 `"1"`）、`body` |
 | `dynamiccard.CardBody` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList` | `config`、`children` |
 | `dynamiccard.CardConfig` | `MaxWidthDesktop *int`；`Spacing *int`（可选） | `max_width_desktop`、`spacing` |
 | `dynamiccard.MarkdownComponent` / `TextComponent` | `Type`、`ID`、`Content string`；`Extra map[string]json.RawMessage` | `type`、`id`、`content`，额外字段平铺 |
+| `dynamiccard.Markdown`（`MarkdownHelper`） | `AtUser`、`AtAgent`、`AtAll`、`Color`、`Link`、`Image`、`Divider`、`CodeBlock`、`Table`、`ReplyQuote`、`ButtonGroup`、`AgentFlowStream`、`Join` | 纯字符串渲染，均返回 `(string, error)`；非法参数为 `validation` |
+| `dynamiccard.AgentFlowOptions` / `AgentFlowBlock` | `ThinkingExpanded *bool`（nil 默认 true）；`Status`（`streaming` / `completed`，空默认 streaming）；`Blocks []AgentFlowBlock`；块 `Kind`（`reasoning` / `tool`）、`Text`、`Name`、`Status`、`Input`、`Output any` | 渲染为 `agent-flow-stream` 围栏结构 |
+| `dynamiccard.MarkdownReplyQuoteOptions` | `SenderName`、`BaseMsgID`（必填）；`MsgID2`、`SimType`、`Digest string` | `reply` 围栏属性与摘要 |
+| `dynamiccard.MarkdownButton` / `MarkdownButtonGroupOptions` | 按钮 `Label`（必填）、`URL`、`OpenType`、`Interact`、`Query`、`QuerySend`、`QuerySendAt`、`QueryToInput`、`Style`；组 `Layout`、`GapH`、`GapV`、`Radius *float64` | `[::button-group ...]` 块；`Float` 表达显式 0 |
+| `dynamiccard.MarkdownImageOptions` | `Alt string`、`Title string`（均可选） | `Image` 的 `![alt](url "title")` 片段 |
 | `dynamiccard.ButtonComponent` | `Type`、`ID`、`Text string`；`Style`、`Width`、`Value string`（可选）；`Enabled *bool`；`Action *dynamiccard.ButtonAction` | `type`、`id`、`text`、`style`、`width`、`enabled`、`value`、`action` |
 | `dynamiccard.ButtonAction` | `Method string`；`Views []string`（单字符串形式也可解码）；`Value string`；`Silent *bool` | `method`、`views`、`value`、`silent` |
 | `dynamiccard.InputComponent` | `Type`、`ID string`；`Value`、`Placeholder string`；`Max`、`Lines *int`；`Enabled *bool` | `type`、`id`、`value`、`placeholder`、`max`、`lines`、`enabled` |
@@ -1045,7 +1195,7 @@ HTTP 状态：
 | `dynamiccard.Warning` | `Code string`；`Message string` | `ValidateContent` 的 advisory 结果，不阻塞请求 |
 | `dynamiccard.ID` | 内部 `int64`；`NewID`、`ParseID`、`Int64()`、`String()` | 序列化为 JSON 字符串；反序列化接受数字、字符串和 `null` |
 
-`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` 均为本地模型与预检辅助，不产生独立请求字段。`dynamiccard.CardEventType`、`dynamiccard.CardEventRoute`、`dynamiccard.IsCardEvent` 与 `dynamiccard.NormalizeCardEvent(payload, raw)` 是事件接收常量与归一化入口，不直接编码为请求；`Dispatcher.OnCardEvent` 为其强类型注册封装。
+`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` / `dynamiccard.Float` 均为本地模型与预检辅助，不产生独立请求字段。`dynamiccard.CardEventType`、`dynamiccard.CardEventRoute`、`dynamiccard.IsCardEvent` 与 `dynamiccard.NormalizeCardEvent(payload, raw)` 是事件接收常量与归一化入口，不直接编码为请求；`Dispatcher.OnCardEvent` 为其强类型注册封装。`dynamiccard.AckWindowMs`（4000）、`dynamiccard.AckEventTTL`（10 分钟）与 `dynamiccard.WarningAckWindowExceeded`（`ack_window_exceeded_toast_suppressed`）是回执窗口常量与告警码，不产生独立请求字段。
 
 ### User 请求与结果类型
 

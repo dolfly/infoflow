@@ -145,48 +145,9 @@ func buildElementUpdate(request UpdateRequest) (updatePayload, []Warning, error)
 	if len(request.Updates) == 0 {
 		return updatePayload{}, nil, newValidationError("updates", "must contain at least one component")
 	}
-	objects := make([]map[string]any, len(request.Updates))
-	topLevel := make(map[string]struct{}, len(request.Updates))
-	for index, component := range request.Updates {
-		field := fmt.Sprintf("updates[%d]", index)
-		if component == nil {
-			return updatePayload{}, nil, newValidationError(field, "component must not be nil")
-		}
-		object, err := componentObject(component, field)
-		if err != nil {
-			return updatePayload{}, nil, err
-		}
-		if text, _ := object["type"].(string); strings.TrimSpace(text) == "" {
-			return updatePayload{}, nil, newValidationError(field+".type", "must not be empty")
-		}
-		id, _ := object["id"].(string)
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return updatePayload{}, nil, newValidationError(field+".id", "must not be empty")
-		}
-		if _, exists := topLevel[id]; exists {
-			return updatePayload{}, nil, newValidationError(field+".id", fmt.Sprintf("duplicate id %q", id))
-		}
-		topLevel[id] = struct{}{}
-		objects[index] = object
-	}
-
-	updated := make(map[string]struct{}, len(objects))
-	seen := make(map[string]struct{}, len(topLevel))
-	for id := range topLevel {
-		seen[id] = struct{}{}
-	}
-	for index, object := range objects {
-		field := fmt.Sprintf("updates[%d]", index)
-		for _, descendant := range descendantIDs(object) {
-			if _, conflicts := topLevel[descendant]; conflicts {
-				return updatePayload{}, nil, newValidationError(field+".children",
-					fmt.Sprintf("ancestor and descendant %q updated together", descendant))
-			}
-		}
-		if err := checkNestedComponents(object, field, seen, updated); err != nil {
-			return updatePayload{}, nil, err
-		}
+	objects, err := elementUpdateObjects(request.Updates)
+	if err != nil {
+		return updatePayload{}, nil, err
 	}
 
 	var warnings []Warning
@@ -203,6 +164,64 @@ func buildElementUpdate(request UpdateRequest) (updatePayload, []Warning, error)
 		Updates:    request.Updates,
 	}
 	return payload, warnings, nil
+}
+
+// elementUpdateObjects validates the element-update item rules shared by
+// Update and the ACK card_update: every item is a complete component with a
+// non-empty type and id, ids are globally unique in the request, and no
+// ancestor/descendant pair is updated together. It returns the rendered objects
+// for the optional baseline checks.
+func elementUpdateObjects(updates ComponentList) ([]map[string]any, error) {
+	return elementUpdateObjectsAt("updates", updates)
+}
+
+// elementUpdateObjectsAt is elementUpdateObjects with a caller-supplied field
+// prefix so nested diagnostics name the real request path.
+func elementUpdateObjectsAt(path string, updates ComponentList) ([]map[string]any, error) {
+	objects := make([]map[string]any, len(updates))
+	topLevel := make(map[string]struct{}, len(updates))
+	for index, component := range updates {
+		field := fmt.Sprintf("%s[%d]", path, index)
+		if component == nil {
+			return nil, newValidationError(field, "component must not be nil")
+		}
+		object, err := componentObject(component, field)
+		if err != nil {
+			return nil, err
+		}
+		if text, _ := object["type"].(string); strings.TrimSpace(text) == "" {
+			return nil, newValidationError(field+".type", "must not be empty")
+		}
+		id, _ := object["id"].(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, newValidationError(field+".id", "must not be empty")
+		}
+		if _, exists := topLevel[id]; exists {
+			return nil, newValidationError(field+".id", fmt.Sprintf("duplicate id %q", id))
+		}
+		topLevel[id] = struct{}{}
+		objects[index] = object
+	}
+
+	updated := make(map[string]struct{}, len(objects))
+	seen := make(map[string]struct{}, len(topLevel))
+	for id := range topLevel {
+		seen[id] = struct{}{}
+	}
+	for index, object := range objects {
+		field := fmt.Sprintf("%s[%d]", path, index)
+		for _, descendant := range descendantIDs(object) {
+			if _, conflicts := topLevel[descendant]; conflicts {
+				return nil, newValidationError(field+".children",
+					fmt.Sprintf("ancestor and descendant %q updated together", descendant))
+			}
+		}
+		if err := checkNestedComponents(object, field, seen, updated); err != nil {
+			return nil, err
+		}
+	}
+	return objects, nil
 }
 
 // componentObject renders one component as a generic JSON object so nested

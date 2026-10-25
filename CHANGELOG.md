@@ -46,7 +46,9 @@
   (an empty delta sends nothing) and keeps one snapshot shared with `Append`;
   `Finish` posts `action=finish` with a children-only body that never carries
   `scheme`, sets any `agent-flow-stream` status to `completed` (also inside a
-  JSON skeleton in markdown content), waits `DelayMs` when set, and is
+  JSON skeleton in markdown content and in the markdown fence header, where only
+  the first `status="..."` value becomes `completed` and every other byte is
+  preserved), waits `DelayMs` when set, and is
   idempotent once finished. Mutations serialize per `card_id` while different
   cards run in parallel; appends inside the default 1000ms throttle window
   (use `Int(0)` to disable) coalesce to the newest snapshot and every waiting
@@ -63,6 +65,55 @@
   move the session to `failed` while `9001`/5xx keep it unchanged. Additive: the
   legacy `StreamingCardSession` and every existing route, method and wire field
   are unchanged.
+
+- Add structured @ and quoted-reply support to dynamic-card sends. Both
+  `SendRequest` and `StreamOptions` now accept `At *AtOptions` (`AtAll`,
+  `AtUserIDs`, `AtAgentIDs`, `Transport`) and `Reply *ReplyOptions`
+  (`MessageID`, `Digest`, `SenderName`),
+  emitted as `message.header.extra.at` / `.reply` and/or the `message.body` AT
+  node of the first `sendUnifiedMsg`. The header `at` form always carries
+  `{atAll, atUserIds}` (`atUserIds` is never null); the body form is
+  `{"type":"AT","atall":...,"atuserids":[...],"atagentids":[...]}`, omits an
+  empty id list and always emits `atall` (`AtAll=true` emits only
+  `{"type":"AT","atall":true}`). `AtAgentIDs` is capped at `MaxAtAgentIDs` (10)
+  and `Transport` is `header`, `body` or `both` (default `both`); blank ids, an
+  oversized agent list, `atAll` combined with member/robot ids, an unknown
+  transport and a blank `MessageID` fail local `validation` without a request.
+  `MessageID` is always sent as a string so a 19-digit id keeps every digit;
+  `FormatReplyMessageID` converts a numeric id and rejects negative or
+  IEEE-754-unsafe values. `reply.digest` / `reply.senderName` are omitted when
+  empty. `StreamOptions.Raw` exposes the same escape hatch as `SendRequest.Raw`
+  for the card-creating send. When `sessionId`, `at` and `reply` coexist all
+  three are preserved; raw can only supplement unknown fields and never
+  overrides the typed values or fixed header fields. Without `at`/`reply` the
+  request body is unchanged. At/Reply only affect the first send; later
+  enable/append/finish/update cannot change the message header. Additive: no
+  existing method, type, wire field or JSON field name changes.
+
+- Write the body form of the AT declaration into `message.body` at the same
+  level as `contents`. An existing caller-provided array under
+  `raw.message.body` is preserved and the SDK AT node is appended after it; a
+  non-array value there is a local `validation` failure when the transport
+  includes body. Without `At` no `message.body` field is written.
+
+- Fix `CardRef.MessageID` parsing. It now reads
+  `data.data.partial.data.messageid` first, then `data.data.messageid` /
+  `message_id`, then `partial.data.msgid` / `msg_id`, and only then falls back
+  to `partial.msgkey` (rendered as its decimal string). `MsgSeqID` and `CTime`
+  also prefer `partial.data.*`. Null or absent values are skipped instead of
+  becoming `""`, `"null"` or `"<nil>"` text.
+
+- Add `bot/dynamiccard.Markdown`, a pure string-rendering helper for the
+  dynamic-card markdown syntax (`var Markdown = MarkdownHelper{}`):
+  `AtUser` / `AtAgent` / `AtAll`, `Color`, `Link`, `Image`, `Divider`,
+  `CodeBlock`, `Table`, `ReplyQuote`, `ButtonGroup`, `AgentFlowStream` and
+  `Join`. Every helper returns `(string, error)` and invalid arguments fail with
+  the existing `validation` `DynamicCardError`. Output bytes match the
+  cross-language markdown spec, including adaptive code fences, escaped reply
+  attributes, the closed colour set and the `:::reasoning` / `:::tool`
+  `agent-flow-stream` blocks; `AgentFlowStream` builds the same fenced structure
+  that `Finish` marks completed.
+
 
 - Add `client.Bot.IM.DynamicCard.Update` for the AI dynamic-card update route
   (`POST /interactive/message/update`, qyopenapi profile). `UpdateType` is a
@@ -83,6 +134,34 @@
   and updates are never retried automatically. Additive: no existing method,
   type, wire field or JSON field name changes.
 
+- Add `client.Bot.IM.DynamicCard.Ack` for interactive card-event ACKs
+  (`POST /interactive/message/card_event_ack`, qyopenapi profile), plus the
+  `CardEvent` shortcut `AckEvent` (it reads only `CardID` / `EventID` and never
+  derives a `card_update`). The payload is
+  `{card_id, event_id, ack_data:{code, mode, toast?, card_update?}}`;
+  `sync` may carry a toast and a `card_update`, while `async` requires
+  `code=0`, forbids `card_update` and only signals acceptance. `CardUpdate`
+  mirrors the update request without `card_id`/`sequence` (its JSON encoding
+  cannot emit either field): `full` needs a scheme `"1"` content and no
+  `updates`, `element` needs complete components with `type` + `id`, unique ids
+  and no ancestor/descendant pair. The local validation matrix (blank ids,
+  missing/invalid mode, non-zero code with async or without toast or with a
+  `card_update`, async with `card_update`, empty toast content, invalid toast
+  level, mismatched `update_type`, `element` items missing `type`/`id`) returns
+  `validation` without sending a request. The 4 second window is measured from
+  `AckRequest.ReceivedAt`: a late `sync` ACK is still sent with the
+  `ack_window_exceeded_toast_suppressed` warning, a late `async` ACK is sent by
+  default (the platform answers `1011`) unless `StrictWindow` is set, and an
+  event older than 10 minutes is rejected locally as `ack_expired`.
+  `AckResult` normalizes `Accepted`, `AlreadyProcessed` (the platform's
+  `ack already processed` is a success), `CardID`, `EventID`, `Sequence`,
+  `Message`, `Mode`, `AgeMs`, `ProceedWithBusiness` (true only for an accepted
+  async ACK), `Warnings` and `Raw`. `1001` maps to `validation`, `1010` to
+  `stream_state` without `current_*` fields, `1011` to `ack_expired`, `3003` to
+  `ownership`, `9001` to `server`, `401` to `auth` and a gateway string code to
+  `gateway`. ACKs are never retried. Additive: no existing method, type, route
+  or wire field changes.
+
 - Receive interactive card events through the existing Webhook receiver. An
   encrypted `messageJson` envelope or the new `message` XML fallback is
   decrypted (AES-128-ECB / PKCS5; the key is the URL-safe Base64 decoding of
@@ -101,8 +180,8 @@
   and still returns 200; a duplicate returns 200 without a second dispatch.
   The response is not an ACK and never calls the event-center ACK; event
   bodies, ciphertext, tokens and `encodingAesKey` are never logged.
-  `CardEventAck` is not implemented. Additive: no existing method, route or
-  wire field changes.
+  `CardEventAck` is delivered by the separate `Ack` bullet above it. Additive:
+  no existing method, route or wire field changes.
 
 - Fix `im.FileService.Upload` BOS objectKey safety. When `ObjectKey` is blank
   the SDK now generates a pure-ASCII `sdk-uploads/{yyyyMMdd}/{uuid}{ext}` key

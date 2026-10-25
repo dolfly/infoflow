@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,8 @@ var streamCardGate = dcinternal.NewGate()
 
 // StreamOptions configures NewStream. Exactly one of ToUser and GroupID must be
 // non-blank, and the remaining fields describe the initial markdown skeleton.
+// At, Reply and Raw only affect the initial sendUnifiedMsg that creates the
+// card; they cannot change the message header afterwards.
 type StreamOptions struct {
 	// ToUser is the single-chat target.
 	ToUser string
@@ -55,6 +58,10 @@ type StreamOptions struct {
 	GroupID string
 	// SessionID is passed through to the send header when non-empty.
 	SessionID string
+	// At adds structured group-chat @ metadata to the initial send.
+	At *AtOptions
+	// Reply quotes an existing message in the initial send.
+	Reply *ReplyOptions
 	// InitialMarkdown becomes the initial content of the streaming markdown
 	// component; empty means an empty first screen.
 	InitialMarkdown string
@@ -65,6 +72,10 @@ type StreamOptions struct {
 	// to DefaultStreamThrottleMs; 0 disables throttling (not recommended).
 	// Use Int(0) to disable it explicitly.
 	ThrottleMs *int
+	// Raw only supplements fields the initial Send did not set; known fields
+	// win at every level, so Raw cannot override the SDK-built header or the
+	// typed At/Reply values.
+	Raw map[string]json.RawMessage
 }
 
 // StreamBody is the final body of Finish. It contains only children and never a
@@ -154,8 +165,10 @@ type streamFinishPayload struct {
 
 // NewStream creates a dynamic card with one markdown component and returns a
 // session in the created state with sequence 1. It reuses Send, so the usual
-// send validation and error model apply. It never sends enable: the caller must
-// call Enable before appending.
+// send validation and error model apply, including the At/Reply prechecks and
+// the Raw merge rules. At, Reply and Raw reach only this initial send; later
+// enable/append/finish cannot modify the message header. It never sends enable:
+// the caller must call Enable before appending.
 func (s Service) NewStream(ctx context.Context, options StreamOptions) (*DynamicCardStream, error) {
 	if ctx == nil {
 		return nil, newValidationError("context", "must not be nil")
@@ -176,7 +189,10 @@ func (s Service) NewStream(ctx context.Context, options StreamOptions) (*Dynamic
 		ToUser:    options.ToUser,
 		GroupID:   options.GroupID,
 		SessionID: options.SessionID,
+		At:        options.At,
+		Reply:     options.Reply,
 		Content:   content,
+		Raw:       options.Raw,
 	})
 	if err != nil {
 		return nil, err
@@ -744,6 +760,11 @@ func completeAgentFlowNode(node any) bool {
 					if updated, ok := completeAgentFlowString(text); ok {
 						typed[key] = updated
 						changed = true
+						continue
+					}
+					if updated, ok := completeAgentFlowMarkdown(text); ok {
+						typed[key] = updated
+						changed = true
 					}
 					continue
 				}
@@ -785,6 +806,52 @@ func completeAgentFlowString(text string) (string, bool) {
 		return "", false
 	}
 	return string(encoded), true
+}
+
+const agentFlowStreamFence = "```agent-flow-stream"
+
+var agentFlowStatusPattern = regexp.MustCompile(`\bstatus="[^"]*"`)
+
+// completeAgentFlowMarkdown rewrites the fence-header status of every
+// agent-flow-stream block inside a markdown content string. Content without
+// that fence, or whose fence header has no status attribute, is unchanged.
+func completeAgentFlowMarkdown(content string) (string, bool) {
+	if !strings.Contains(content, agentFlowStreamFence) {
+		return content, false
+	}
+	lines := strings.Split(content, "\n")
+	changed := false
+	for index, line := range lines {
+		rewritten := rewriteAgentFlowStreamFenceHeader(line)
+		if rewritten != line {
+			lines[index] = rewritten
+			changed = true
+		}
+	}
+	if !changed {
+		return content, false
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+// rewriteAgentFlowStreamFenceHeader sets the first status attribute of an
+// exact agent-flow-stream fence line to completed. Every other byte, including
+// the indent and the remaining attributes, is preserved.
+func rewriteAgentFlowStreamFenceHeader(line string) string {
+	trimmed := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(trimmed, agentFlowStreamFence) {
+		return line
+	}
+	rest := trimmed[len(agentFlowStreamFence):]
+	if rest != "" && rest[0] != ' ' {
+		return line
+	}
+	location := agentFlowStatusPattern.FindStringIndex(rest)
+	if location == nil {
+		return line
+	}
+	indent := line[:len(line)-len(trimmed)]
+	return indent + agentFlowStreamFence + rest[:location[0]] + `status="completed"` + rest[location[1]:]
 }
 
 func sleepContext(ctx context.Context, duration time.Duration) error {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	dcinternal "icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/dynamiccard"
@@ -26,15 +27,93 @@ const (
 // SendRequest is one sendUnifiedMsg request. Exactly one of ToUser and GroupID
 // must be non-blank; the SDK derives header.toType and header.toId from it.
 // SessionID is passed through verbatim to header.extra.sessionId and is omitted
-// when empty. Content must be scheme "1" (empty is normalized to "1"). Raw is
-// an escape hatch: it only supplements fields the SDK did not already set, so a
-// raw known field can never override the SDK-built value.
+// when empty. At and Reply add structured @ and quoted-message metadata to
+// header.extra and are only observed on this first send. Content must be scheme
+// "1" (empty is normalized to "1"). Raw is an escape hatch: it only supplements
+// fields the SDK did not already set, so a raw known field can never override
+// the SDK-built value (typed At/Reply win over the same raw path).
 type SendRequest struct {
 	ToUser    string
 	GroupID   string
 	SessionID string
+	At        *AtOptions
+	Reply     *ReplyOptions
 	Content   *DynamicCardContent
 	Raw       map[string]json.RawMessage
+}
+
+// AtOptions is the structured group-chat @ metadata of the first
+// sendUnifiedMsg. It is carried in message.header.extra.at and/or the
+// message.body AT node and has no effect on later enable/append/finish/update
+// calls. When At is set, header.extra.at always emits both atAll and atUserIds
+// and atUserIds is never null. Every entry must be non-blank; a blank entry is
+// rejected with a validation error before any request. Go's typed fields make a
+// non-boolean atAll or a non-string entry unrepresentable.
+//
+// AtAgentIDs lists group robots (@群内机器人) and is only written to
+// message.body; the header has no robot field. Transport selects where the
+// declaration is written and defaults to AtTransportBoth.
+type AtOptions struct {
+	// AtAll mentions every group member (@全体成员); mutually exclusive with
+	// AtUserIDs and AtAgentIDs.
+	AtAll bool
+	// AtUserIDs lists the group member ids to mention; nil is emitted as [].
+	AtUserIDs []string
+	// AtAgentIDs lists the group robot ids to mention (at most MaxAtAgentIDs);
+	// non-blank entries only. Written to message.body only.
+	AtAgentIDs []string
+	// Transport is AtTransportHeader, AtTransportBody, AtTransportBoth, or
+	// empty for the default AtTransportBoth.
+	Transport string
+}
+
+// AT transport positions accepted by AtOptions.Transport.
+const (
+	// AtTransportHeader writes only message.header.extra.at.
+	AtTransportHeader = "header"
+	// AtTransportBody writes only the message.body AT node.
+	AtTransportBody = "body"
+	// AtTransportBoth writes both positions; it is the default.
+	AtTransportBoth = "both"
+)
+
+// MaxAtAgentIDs is the maximum number of group robots in one AT declaration.
+const MaxAtAgentIDs = 10
+
+// ReplyOptions is the quoted-message metadata of the first sendUnifiedMsg. It is
+// carried in message.header.extra.reply and has no effect on later
+// enable/append/finish/update calls. MessageID is required and is always sent
+// as a JSON string, so a 19-digit id never loses precision; pass the decimal
+// string form. Digest and SenderName are omitted from the wire when empty.
+type ReplyOptions struct {
+	// MessageID is the replied message id. Use the decimal string form for a
+	// 19-digit id; FormatReplyMessageID converts a safe numeric id.
+	MessageID string
+	// Digest is the quoted text preview; empty omits the key.
+	Digest string
+	// SenderName is the quoted sender display name; empty omits the key.
+	SenderName string
+}
+
+// MaxSafeReplyMessageID is the largest reply message id that stays exact as an
+// IEEE-754 double (2^53-1). Larger ids must be passed to ReplyOptions.MessageID
+// as decimal strings.
+const MaxSafeReplyMessageID int64 = 1<<53 - 1
+
+// FormatReplyMessageID converts a numeric reply message id into the decimal
+// string form accepted by ReplyOptions.MessageID. Negative values and values
+// above MaxSafeReplyMessageID are rejected locally with a validation
+// *DynamicCardError, so a numeric id can never be sent with lost digits; pass a
+// 19-digit id as a string instead.
+func FormatReplyMessageID(value int64) (string, error) {
+	if value < 0 {
+		return "", newValidationError("reply.messageId", "numeric id must not be negative")
+	}
+	if value > MaxSafeReplyMessageID {
+		return "", newValidationError("reply.messageId",
+			"numeric id exceeds the safe integer range; pass the 19-digit decimal string form")
+	}
+	return strconv.FormatInt(value, 10), nil
 }
 
 // CardRef is the normalized result of a successful send. All platform
@@ -94,6 +173,14 @@ func buildSendPayload(request SendRequest) (map[string]json.RawMessage, error) {
 		return nil, err
 	}
 
+	at, err := normalizeSendAt(request.At)
+	if err != nil {
+		return nil, err
+	}
+	extra, err := buildSendExtra(request, at)
+	if err != nil {
+		return nil, err
+	}
 	toType := SendToTypeSingle
 	toID := map[string]string{"toUser": request.ToUser}
 	if hasGroup {
@@ -106,16 +193,22 @@ func buildSendPayload(request SendRequest) (map[string]json.RawMessage, error) {
 		"msgType": SendMsgTypeInteractive,
 		"role":    SendRoleRobot,
 	}
-	if request.SessionID != "" {
-		header["extra"] = map[string]string{SendSessionIDKey: request.SessionID}
+	if extra != nil {
+		header["extra"] = extra
 	}
 	contents := DynamicCardContent{Scheme: SchemeV1, Body: request.Content.Body}
-	known := map[string]any{
-		"message": map[string]any{
-			"header":   header,
-			"contents": contents,
-		},
+	message := map[string]any{
+		"header":   header,
+		"contents": contents,
 	}
+	if at != nil && at.transport != AtTransportHeader {
+		body, err := buildSendMessageBody(request.Raw, at.bodyNode())
+		if err != nil {
+			return nil, err
+		}
+		message["body"] = body
+	}
+	known := map[string]any{"message": message}
 	encoded, err := json.Marshal(known)
 	if err != nil {
 		return nil, newValidationError("content", "cannot be encoded: "+err.Error())
@@ -125,6 +218,167 @@ func buildSendPayload(request SendRequest) (map[string]json.RawMessage, error) {
 		return nil, newValidationError("content", "cannot be encoded: "+err.Error())
 	}
 	return mergeUnknownFields(fields, request.Raw)
+}
+
+// buildSendExtra builds header.extra from sessionId, at and reply. It returns
+// nil when none is set so the request body stays byte-identical to the
+// pre-At/Reply version. Strong-typed at/reply are written into the known map,
+// so the raw merge can only supplement them, never override them. The header AT
+// form is written only when the transport includes header.
+func buildSendExtra(request SendRequest, at *sendAt) (map[string]any, error) {
+	reply, err := buildSendReply(request.Reply)
+	if err != nil {
+		return nil, err
+	}
+	extra := make(map[string]any, 3)
+	if request.SessionID != "" {
+		extra[SendSessionIDKey] = request.SessionID
+	}
+	if at != nil && at.transport != AtTransportBody {
+		extra["at"] = at.headerNode()
+	}
+	if reply != nil {
+		extra["reply"] = reply
+	}
+	if len(extra) == 0 {
+		return nil, nil
+	}
+	return extra, nil
+}
+
+// sendAt is the validated, normalized form of AtOptions.
+type sendAt struct {
+	atAll     bool
+	userIDs   []string
+	agentIDs  []string
+	transport string
+}
+
+// normalizeSendAt validates AtOptions and resolves the default transport. Go's
+// typed fields make a non-boolean atAll or a non-string element
+// unrepresentable; blank elements, an oversized agent list, an atAll/member
+// conflict and an unknown transport are rejected locally.
+func normalizeSendAt(options *AtOptions) (*sendAt, error) {
+	if options == nil {
+		return nil, nil
+	}
+	transport := options.Transport
+	if transport == "" {
+		transport = AtTransportBoth
+	}
+	switch transport {
+	case AtTransportHeader, AtTransportBody, AtTransportBoth:
+	default:
+		return nil, newValidationError("at.transport", `must be "header", "body" or "both"`)
+	}
+	userIDs, err := normalizeAtIDs(options.AtUserIDs, "at.atUserIds")
+	if err != nil {
+		return nil, err
+	}
+	agentIDs, err := normalizeAtIDs(options.AtAgentIDs, "at.atAgentIds")
+	if err != nil {
+		return nil, err
+	}
+	if len(agentIDs) > MaxAtAgentIDs {
+		return nil, newValidationError("at.atAgentIds",
+			"must not contain more than 10 entries")
+	}
+	if options.AtAll && (len(userIDs) > 0 || len(agentIDs) > 0) {
+		return nil, newValidationError("at.atAll",
+			"cannot be combined with atUserIds or atAgentIds")
+	}
+	return &sendAt{
+		atAll:     options.AtAll,
+		userIDs:   userIDs,
+		agentIDs:  agentIDs,
+		transport: transport,
+	}, nil
+}
+
+func normalizeAtIDs(values []string, field string) ([]string, error) {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			return nil, newValidationError(field, "elements must not be blank")
+		}
+		result = append(result, value)
+	}
+	return result, nil
+}
+
+// headerNode renders message.header.extra.at; both fields are always present.
+func (a *sendAt) headerNode() map[string]any {
+	return map[string]any{
+		"atAll":     a.atAll,
+		"atUserIds": a.userIDs,
+	}
+}
+
+// bodyNode renders the message.body {"type":"AT"} node. Empty member/robot
+// lists omit their key and atall is always present; atAll=true emits only the
+// type and atall fields.
+func (a *sendAt) bodyNode() map[string]any {
+	node := map[string]any{"type": "AT", "atall": a.atAll}
+	if a.atAll {
+		return node
+	}
+	if len(a.userIDs) > 0 {
+		node["atuserids"] = a.userIDs
+	}
+	if len(a.agentIDs) > 0 {
+		node["atagentids"] = a.agentIDs
+	}
+	return node
+}
+
+// buildSendMessageBody renders message.body. An existing caller-provided array
+// under raw.message.body is preserved and the SDK AT node is appended after it;
+// any other raw.message.body shape is rejected when the SDK must write AT.
+func buildSendMessageBody(raw map[string]json.RawMessage, node map[string]any) ([]json.RawMessage, error) {
+	nodeRaw, err := json.Marshal(node)
+	if err != nil {
+		return nil, newValidationError("at", "cannot be encoded: "+err.Error())
+	}
+	items := make([]json.RawMessage, 0, 2)
+	if messageRaw, exists := raw["message"]; exists {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(bytes.TrimSpace(messageRaw), &fields); err == nil && fields != nil {
+			if bodyRaw, ok := fields["body"]; ok {
+				trimmed := bytes.TrimSpace(bodyRaw)
+				if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+					var existing []json.RawMessage
+					if err := json.Unmarshal(trimmed, &existing); err != nil {
+						return nil, newValidationError("raw.message.body",
+							"must be an array when at transport includes body")
+					}
+					items = append(items, existing...)
+				}
+			}
+		}
+	}
+	items = append(items, nodeRaw)
+	return items, nil
+}
+
+// buildSendReply validates ReplyOptions and renders header.extra.reply.
+// messageId is required and always a JSON string; digest and senderName are
+// omitted when empty.
+func buildSendReply(reply *ReplyOptions) (map[string]any, error) {
+	if reply == nil {
+		return nil, nil
+	}
+	messageID := strings.TrimSpace(reply.MessageID)
+	if messageID == "" {
+		return nil, newValidationError("reply.messageId", "must not be blank")
+	}
+	fields := map[string]any{"messageId": messageID}
+	if reply.Digest != "" {
+		fields["digest"] = reply.Digest
+	}
+	if reply.SenderName != "" {
+		fields["senderName"] = reply.SenderName
+	}
+	return fields, nil
 }
 
 // mergeUnknownFields adds raw fields that the SDK did not set. Known fields win
@@ -197,16 +451,29 @@ func parseCardRef(response CardResponse) (CardRef, error) {
 	if len(response.Payload) == 0 {
 		return CardRef{}, missingResponseField("business payload", OperationSend, response)
 	}
+	type partialData struct {
+		MessageID   json.RawMessage `json:"messageid"`
+		MsgID       json.RawMessage `json:"msgid"`
+		MsgIDAlt    json.RawMessage `json:"msg_id"`
+		MsgSeqID    json.RawMessage `json:"msgseqid"`
+		MsgSeqIDAlt json.RawMessage `json:"msg_seq_id"`
+		CTime       json.RawMessage `json:"ctime"`
+		CTimeAlt    json.RawMessage `json:"c_time"`
+	}
 	var payload struct {
 		Data struct {
 			Partial *struct {
 				MsgKey json.RawMessage `json:"msgkey"`
+				Data   *partialData    `json:"data"`
 			} `json:"partial"`
-			Extra     map[string]json.RawMessage `json:"extra"`
-			CardID    json.RawMessage            `json:"card_id"`
-			MessageID json.RawMessage            `json:"messageid"`
-			MsgSeqID  json.RawMessage            `json:"msgseqid"`
-			CTime     json.RawMessage            `json:"ctime"`
+			Extra        map[string]json.RawMessage `json:"extra"`
+			CardID       json.RawMessage            `json:"card_id"`
+			MessageID    json.RawMessage            `json:"messageid"`
+			MessageIDAlt json.RawMessage            `json:"message_id"`
+			MsgSeqID     json.RawMessage            `json:"msgseqid"`
+			MsgSeqIDAlt  json.RawMessage            `json:"msg_seq_id"`
+			CTime        json.RawMessage            `json:"ctime"`
+			CTimeAlt     json.RawMessage            `json:"c_time"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(response.Payload, &payload); err != nil {
@@ -219,18 +486,58 @@ func parseCardRef(response CardResponse) (CardRef, error) {
 	if cardID == "" {
 		return CardRef{}, missingResponseField("card_id", OperationSend, response)
 	}
-	ref := CardRef{
+	var msgKey json.RawMessage
+	var partial partialData
+	if payload.Data.Partial != nil {
+		msgKey = payload.Data.Partial.MsgKey
+		if payload.Data.Partial.Data != nil {
+			partial = *payload.Data.Partial.Data
+		}
+	}
+	// The real response carries the message id at data.partial.data.messageid.
+	// Fall back through the top-level aliases and the partial msgid, and only
+	// then to the (possibly imprecise) partial.msgkey.
+	messageID := firstScalarJSONValue(
+		partial.MessageID,
+		payload.Data.MessageID,
+		payload.Data.MessageIDAlt,
+		partial.MsgID,
+		partial.MsgIDAlt,
+		msgKey,
+	)
+	msgSeqID := firstScalarJSONValue(
+		partial.MsgSeqID,
+		partial.MsgSeqIDAlt,
+		payload.Data.MsgSeqID,
+		payload.Data.MsgSeqIDAlt,
+	)
+	cTime := firstScalarJSONValue(
+		partial.CTime,
+		partial.CTimeAlt,
+		payload.Data.CTime,
+		payload.Data.CTimeAlt,
+	)
+	return CardRef{
 		CardID:    cardID,
 		Secret:    scalarJSONValue(payload.Data.Extra["secret"]),
-		MsgSeqID:  scalarJSONValue(payload.Data.MsgSeqID),
-		MessageID: scalarJSONValue(payload.Data.MessageID),
-		CTime:     scalarJSONValue(payload.Data.CTime),
+		MsgKey:    scalarJSONValue(msgKey),
+		MsgSeqID:  msgSeqID,
+		MessageID: messageID,
+		CTime:     cTime,
 		Raw:       response.RawJSON(),
+	}, nil
+}
+
+// firstScalarJSONValue returns the first value that renders to a non-empty
+// string. null/absent values render to "" and are skipped, so a null never
+// becomes the literal "null".
+func firstScalarJSONValue(values ...json.RawMessage) string {
+	for _, value := range values {
+		if text := scalarJSONValue(value); text != "" {
+			return text
+		}
 	}
-	if payload.Data.Partial != nil {
-		ref.MsgKey = scalarJSONValue(payload.Data.Partial.MsgKey)
-	}
-	return ref, nil
+	return ""
 }
 
 // scalarJSONValue renders a scalar JSON value as text without losing precision.

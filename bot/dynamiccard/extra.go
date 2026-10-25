@@ -1,8 +1,8 @@
-// Package dynamiccard contains the public AI dynamic-card (scheme=1) contract
-// foundation: the content and component model, the normalized response
-// decision, the error model with category/retryable classification, and the
-// lossless 19-digit identifier type. The send, stream, update and ack methods
-// are delivered by later units and are intentionally absent here.
+// Package dynamiccard contains the public AI dynamic-card (scheme=1) contract:
+// the content and component model, the normalized response decision, the error
+// model with category/retryable classification, the lossless 19-digit
+// identifier type, and the Send, NewStream, Update and Ack capabilities
+// (including structured @ and quoted-reply metadata on the first send).
 package dynamiccard
 
 import (

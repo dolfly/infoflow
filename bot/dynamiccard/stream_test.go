@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -917,6 +918,38 @@ func TestStreamAgentFlowStreamCompletedOnFinish(t *testing.T) {
 	}
 }
 
+// MD-08: finish rewrites only the agent-flow-stream fence header status and
+// leaves every other byte untouched.
+func TestStreamFinishMarksAgentFlowFenceCompleted(t *testing.T) {
+	stream, transport := newTestStream(t, StreamOptions{ToUser: "user_1001"})
+	transport.script(dcinternal.RouteModifyStreaming, streamSuccess(2), 200)
+	transport.script(dcinternal.RouteModifyStreaming, streamSuccess(3), 200)
+	ctx := context.Background()
+	if _, err := stream.Enable(ctx, ""); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	content := "前言\n\n```agent-flow-stream status=\"streaming\" thinking_expanded=\"true\"\n" +
+		":::reasoning\n先读文件\n:::\n" +
+		":::tool name=\"read_api\" status=\"running\"\n{\"file\":\"a.txt\"}\n:::\n" +
+		"```\n\n最终答案"
+	want := "前言\n\n```agent-flow-stream status=\"completed\" thinking_expanded=\"true\"\n" +
+		":::reasoning\n先读文件\n:::\n" +
+		":::tool name=\"read_api\" status=\"running\"\n{\"file\":\"a.txt\"}\n:::\n" +
+		"```\n\n最终答案"
+	if _, err := stream.Finish(ctx, &StreamBody{
+		Children: ComponentList{NewMarkdown("desc", content)},
+	}, FinishOptions{}); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	payload := transport.lastPayload(t, dcinternal.RouteModifyStreaming)
+	body := objectAt(t, payload, "body")
+	children, _ := body["children"].([]any)
+	component := children[0].(map[string]any)
+	if component["content"] != want {
+		t.Fatalf("finish content:\n got: %q\nwant: %q", component["content"], want)
+	}
+}
+
 func TestStreamFinishDelay(t *testing.T) {
 	stream, transport := newTestStream(t, StreamOptions{ToUser: "user_1001"})
 	transport.script(dcinternal.RouteModifyStreaming, streamSuccess(2), 200)
@@ -936,5 +969,141 @@ func TestStreamFinishDelay(t *testing.T) {
 	}
 	if len(sleeps) != 1 || sleeps[0] != 4*time.Second {
 		t.Fatalf("delay sleeps = %v", sleeps)
+	}
+}
+
+func newScriptedService() (Service, *streamScriptedTransport) {
+	transport := &streamScriptedTransport{queue: make(map[string][]streamReply)}
+	transport.script(dcinternal.RouteSend, streamSendResponse, 200)
+	return Service{transport: transport}, transport
+}
+
+func TestNewStreamSendsAtReplySessionAndRaw(t *testing.T) {
+	service, transport := newScriptedService()
+	stream, err := service.NewStream(context.Background(), StreamOptions{
+		GroupID:         "group_1",
+		SessionID:       "session-1",
+		InitialMarkdown: "# 生成中",
+		At:              &AtOptions{AtUserIDs: []string{"wangyi71"}},
+		Reply: &ReplyOptions{
+			MessageID:  "1880207593545261334",
+			Digest:     "请处理",
+			SenderName: "wangyi71",
+		},
+		Raw: map[string]json.RawMessage{
+			"message": json.RawMessage(`{
+				"header": {"extra": {
+					"at": {"atAll": false, "atUserIds": ["raw"]},
+					"trace": "abc"
+				}}
+			}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("new stream: %v", err)
+	}
+	if stream.State() != StreamStateCreated {
+		t.Fatalf("state = %q", stream.State())
+	}
+	if transport.count(dcinternal.RouteModifyStreaming) != 0 {
+		t.Fatal("create must not enable the stream")
+	}
+	payload := transport.lastPayload(t, dcinternal.RouteSend)
+	header := objectAt(t, payload, "message", "header")
+	if header["toType"] != SendToTypeGroup {
+		t.Fatalf("toType = %v", header["toType"])
+	}
+	toID := objectAt(t, header, "toId")
+	if toID["groupId"] != "group_1" {
+		t.Fatalf("groupId = %v", toID["groupId"])
+	}
+	extra := objectAt(t, header, "extra")
+	if extra[SendSessionIDKey] != "session-1" {
+		t.Fatalf("sessionId = %v", extra[SendSessionIDKey])
+	}
+	if extra["trace"] != "abc" {
+		t.Fatalf("raw escape hatch was dropped: %v", extra)
+	}
+	at := objectAt(t, extra, "at")
+	if at["atAll"] != false {
+		t.Fatalf("raw overrode at.atAll: %v", at["atAll"])
+	}
+	if ids := stringList(t, at["atUserIds"], "at.atUserIds"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
+		t.Fatalf("raw overrode at.atUserIds: %v", ids)
+	}
+	reply := objectAt(t, extra, "reply")
+	if reply["messageId"] != "1880207593545261334" {
+		t.Fatalf("messageId = %v", reply["messageId"])
+	}
+	if reply["digest"] != "请处理" || reply["senderName"] != "wangyi71" {
+		t.Fatalf("reply = %v", reply)
+	}
+	if len(extra) != 4 {
+		t.Fatalf("unexpected header.extra fields: %v", extra)
+	}
+}
+
+func TestNewStreamWithoutAtReplyPayloadUnchanged(t *testing.T) {
+	service, transport := newScriptedService()
+	if _, err := service.NewStream(context.Background(), StreamOptions{
+		ToUser:    "user_1001",
+		SessionID: "session-1",
+	}); err != nil {
+		t.Fatalf("new stream: %v", err)
+	}
+	got := transport.lastPayload(t, dcinternal.RouteSend)
+	want := map[string]any{
+		"message": map[string]any{
+			"header": map[string]any{
+				"toType":  SendToTypeSingle,
+				"toId":    map[string]any{"toUser": "user_1001"},
+				"msgType": SendMsgTypeInteractive,
+				"role":    SendRoleRobot,
+				"extra":   map[string]any{SendSessionIDKey: "session-1"},
+			},
+			"contents": map[string]any{
+				"scheme": SchemeV1,
+				"body": map[string]any{
+					"children": []any{
+						map[string]any{"type": ComponentTypeMarkdown, "id": "desc", "content": ""},
+					},
+				},
+			},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("payload changed without at/reply:\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestNewStreamAtReplyValidationDoesNotSend(t *testing.T) {
+	cases := []struct {
+		name    string
+		options StreamOptions
+	}{
+		{
+			name:    "blank at user id",
+			options: StreamOptions{GroupID: "g", At: &AtOptions{AtUserIDs: []string{"ok", "  "}}},
+		},
+		{
+			name:    "missing reply message id",
+			options: StreamOptions{ToUser: "u", Reply: &ReplyOptions{Digest: "d"}},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			service, transport := newScriptedService()
+			if _, err := service.NewStream(context.Background(), testCase.options); err == nil {
+				t.Fatal("expected validation error")
+			} else {
+				var failure *DynamicCardError
+				if !errors.As(err, &failure) || !failure.IsValidation() {
+					t.Fatalf("error = %v, want validation DynamicCardError", err)
+				}
+			}
+			if transport.count(dcinternal.RouteSend) != 0 {
+				t.Fatal("validation must not send a request")
+			}
+		})
 	}
 }
