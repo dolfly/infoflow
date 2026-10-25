@@ -34,6 +34,36 @@
   production default, and `Config.BaseURL` is not reused. Additive: no
   existing method, type, wire field or JSON field name changes.
 
+- Add `client.Bot.IM.DynamicCard.NewStream` for a first-class streaming card
+  session (`create -> enable -> append x N -> finish`, qyopenapi profile).
+  `NewStream(ctx, StreamOptions)` reuses `Send` to create a card whose only
+  component is the markdown skeleton `{type,id,content}` (`ElementID` defaults
+  to `desc`) and returns a `*DynamicCardStream` in `created` with
+  `Sequence=1`; it never enables automatically. `Enable` posts
+  `modifyStreaming` with `action=enable` and one or more markdown
+  `streaming_elements`; `Append` posts a complete snapshot to
+  `streaming/append`; `AppendDelta` concatenates at the Unicode string level
+  (an empty delta sends nothing) and keeps one snapshot shared with `Append`;
+  `Finish` posts `action=finish` with a children-only body that never carries
+  `scheme`, sets any `agent-flow-stream` status to `completed` (also inside a
+  JSON skeleton in markdown content), waits `DelayMs` when set, and is
+  idempotent once finished. Mutations serialize per `card_id` while different
+  cards run in parallel; appends inside the default 1000ms throttle window
+  (use `Int(0)` to disable) coalesce to the newest snapshot and every waiting
+  caller completes with the covering request's result; appends are rejected
+  locally once finish starts. `sequence` is only ever taken from a successful
+  response (a missing value is a protocol/server failure and moves the session
+  to `failed`); `1009` adopts `current_sequence` and returns
+  `sequence_conflict` with `RequestSequence`/`CurrentSequence`/
+  `CurrentContent` without replay; `6001` retries once after a fixed 1000ms
+  backoff with the newest snapshot and an unchanged sequence, then returns
+  `rate_limited`; `1010` maps repeat enable / append-before-enable to `failed`
+  and an in-stream conflict to `expired`; 60 minutes after create (`StreamLifetime`)
+  `State()` reports `expired` and append/finish fail locally; `1001`/`3003`/`401`
+  move the session to `failed` while `9001`/5xx keep it unchanged. Additive: the
+  legacy `StreamingCardSession` and every existing route, method and wire field
+  are unchanged.
+
 - Add `client.Bot.IM.DynamicCard.Update` for the AI dynamic-card update route
   (`POST /interactive/message/update`, qyopenapi profile). `UpdateType` is a
   discriminated input: `full` requires `CardContent` and forbids `Updates`;

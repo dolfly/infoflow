@@ -634,9 +634,8 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
 动态卡（AI dynamic message，scheme `"1"`）由公开包 `bot/dynamiccard` 承载，并通过
 `client.Bot.IM.DynamicCard` 暴露发送与更新能力：内容与组件模型、响应判定、错误模型、
 本地预检和标识符类型均在 `bot/dynamiccard` 中，网络与 token 细节收在
-`internal/dynamiccard`。`Send`、`Update` 与卡片事件接收已可用；流式
-（`CreateStream`）和回执（`CardEventAck`）由后续交付单元补齐。基础层模型本身不发起
-网络请求、不读写凭据。
+`internal/dynamiccard`。`Send`、`Update`、`NewStream` 流式会话与卡片事件接收已可用；
+回执（`CardEventAck`）由后续交付单元补齐。基础层模型本身不发起网络请求、不读写凭据。
 
 ### 发送（`client.Bot.IM.DynamicCard.Send`）
 
@@ -683,6 +682,59 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   `1010` → `stream_state`，`Message` 必含「请先 finish 流式消息」，
   并在响应携带时填充 `CurrentSequence` / `CurrentContent`。
 - 更新不自动重试，也不自动 finish 流式消息（finish 属于业务决策）。
+
+### 流式会话（`client.Bot.IM.DynamicCard.NewStream`）
+
+`NewStream(ctx context.Context, options dynamiccard.StreamOptions) (*dynamiccard.DynamicCardStream, error)`
+先复用 `Send` 创建一张只含一个 markdown 组件的卡，然后返回 `created` 状态的会话：
+
+- create 复用发送能力，骨架是 `{"type":"markdown","id":<elementId>,"content":<initialMarkdown>}`；
+  `ElementID` 为空时默认 `"desc"`，`InitialMarkdown` 为空时首屏为空；成功后
+  `Sequence=1`，**不自动 enable**。
+- `ThrottleMs *int`：nil 默认 `1000`，`0` 关闭节流（用 `dynamiccard.Int(0)` 显式关闭）；
+  负数本地拒绝。
+- `Enable(ctx, content)`：`POST /interactive/message/modifyStreaming`，
+  `action="enable"`、`streaming_elements` 至少一项且目标必须是 markdown；空 `content`
+  复用当前快照。成功后 `streaming`。重复 enable 由服务端 `1010` 兜底并进入 `failed`，
+  SDK 不会自动 finish 后重开。
+- `Append(ctx, snapshot)`：`POST /interactive/message/streaming/append`，`chunk` 是**完整
+  快照**而非增量；`AppendDelta(ctx, delta)` 在 Unicode 字符串层维护快照后调用 `Append`，
+  空 delta 不发请求，混用 `Append` 时以完整快照覆盖内部快照。
+- `Finish(ctx, body, options)`：`action="finish"`，`body` 只含 `children`，**永不输出
+  `scheme`**；存在 `agent-flow-stream` 结构（含 markdown content 内的 JSON 骨架）时把
+  `status` 置为 `completed`；`body` 为 nil 或空时使用当前快照；`options.DelayMs > 0`
+  先按毫秒等待再发送；已 `finished` 再调用返回幂等结果且不发请求。
+- 同卡串行、跨卡并行：同一 `cardId` 的 append/enable/finish 串行（进程内），
+  节流窗口内的多次 `Append` 合并为一次并只发最新快照，每个等待者以覆盖它的那次
+  请求结果完成；进入 finish 后拒绝新 append。Session 是进程内对象，跨进程/多实例
+  仍需业务协调。
+- `sequence` 只用成功响应值覆盖，从不本地 `+1`；成功响应缺 `sequence` 记为
+  `protocol` 语义的 `server` 错误并让会话进入 `failed`。
+- `1009`：若响应携带 `current_sequence` 就覆盖本地值，抛 `sequence_conflict`
+  （`RequestSequence` / `CurrentSequence` / `CurrentContent` 判空后填充），不自动重放，
+  会话保持 `streaming`。
+- `6001`：最多重试 1 次，固定退避 1000ms（共享 transport 未透出 `Retry-After`，
+  使用契约的无头兜底），只重发最新快照且 `sequence` 不变；二次失败抛 `rate_limited`。
+- `1010`：重复 enable、未 enable 直接 append → `failed`；已在流式中的 append/finish
+  → `expired`。create 起 60 分钟（`StreamLifetime`）后 `State()` 返回 `expired`，
+  append/finish 本地快速失败且不发请求；SDK 不主动关闭服务端流。
+- `1001` / `3003` / `401` → 会话 `failed`；`9001` / 5xx 抛错但会话状态不变。
+- `State()` 返回 `created` / `streaming` / `finished` / `expired` / `failed`；
+  `Sequence()`、`Snapshot()`、`CardID()`、`ElementID()`、`ThrottleMs()`、`StartedAt()`
+  为只读访问器。旧 `client.Bot.IM.Message.NewStreamingCardSession` 行为与路由不变。
+
+```go
+stream, err := client.Bot.IM.DynamicCard.NewStream(ctx, dynamiccard.StreamOptions{
+    ToUser:          "zhangsan",
+    InitialMarkdown: "# 正在生成\n\n",
+})
+if err != nil { return err }
+if _, err := stream.Enable(ctx, ""); err != nil { return err }
+for _, chunk := range chunks {
+    if _, err := stream.AppendDelta(ctx, chunk); err != nil { return err }
+}
+_, err = stream.Finish(ctx, nil, dynamiccard.FinishOptions{DelayMs: 4000})
+```
 
 ### 事件接收（`client.Bot.Webhook.NewReceiver` + `client.Bot.Events.OnCardEvent`）
 
@@ -962,11 +1014,17 @@ HTTP 状态：
 
 | 类型/函数 | 字段（Go 类型；必填/约束） | 编码含义 |
 |-|-|-|
-| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)`；`Update(ctx, dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
+| `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)`；`Update(ctx, dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)`；`NewStream(ctx, dynamiccard.StreamOptions) (*dynamiccard.DynamicCardStream, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
 | `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`、`message.contents`；raw 只补充未设置字段 |
 | `dynamiccard.CardRef` | `CardID`、`Secret`、`MsgKey`、`MsgSeqID`、`MessageID`、`CTime string`；`Raw json.RawMessage` | 发送结果；全部按字符串无损输出，`Secret` 敏感不得打印，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.UpdateRequest` | `CardID string`（必填）；`UpdateType dynamiccard.UpdateType`（`full`/`element`）；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填）；`CurrentContent *dynamiccard.DynamicCardContent`（可选基线） | `card_id`、`update_type`、`card_content` 或 `updates`；永不输出 `sequence` |
 | `dynamiccard.UpdateResult` | `CardID string`；`Sequence int64`；`Message string`；`Warnings []dynamiccard.Warning`；`Raw json.RawMessage` | 更新结果；`Sequence=0` 且含 `sequence_missing` 告警表示响应缺省，`RawJSON()` 为防御性拷贝 |
+| `dynamiccard.StreamOptions` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`；`InitialMarkdown string`；`ElementID string`（空默认 `desc`）；`ThrottleMs *int`（nil 默认 1000，`0` 关闭） | create 复用 `Send`：只构造 markdown 骨架，不自动 enable |
+| `dynamiccard.DynamicCardStream` | 只读访问器 `CardID()`、`Sequence()`、`State()`、`ElementID()`、`ThrottleMs()`、`Snapshot()`、`StartedAt()`；方法 `Enable(ctx, content)`、`Append(ctx, snapshot)`、`AppendDelta(ctx, delta)`、`Finish(ctx, body, options)` | 流式会话；同卡串行 + latest-wins，`sequence` 只用响应值覆盖 |
+| `dynamiccard.StreamState` | `created` / `streaming` / `finished` / `expired` / `failed` | `State()` 返回值；60 分钟（`StreamLifetime`）后惰性转 `expired` |
+| `dynamiccard.StreamBody` | `Children dynamiccard.ComponentList` | finish 的 `body`；永不输出 `scheme` |
+| `dynamiccard.FinishOptions` | `DelayMs int`（毫秒，默认 0） | finish 前等待；不会自动 sleep |
+| `dynamiccard.StreamResult` | `CardID string`；`Sequence int64`；`State dynamiccard.StreamState`；`Raw json.RawMessage` | 单步结果；`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.CardEvent` | `EventType`、`DeliverType`、`EventID`、`LogID`、`CreateTime string`；`CardID string`；`CurrentSequence int64`；`CurrentContent *dynamiccard.DynamicCardContent`；`MsgBaseMsgID`、`MsgMsgID2`、`SessionID`、`ChatID`、`FromID`、`FromUserID`、`FromUserName`、`ElementID`、`ActionType`、`ActionValue string`；`ChatType int64`；`ClientContext []map[string]dynamiccard.ClientContextValue`；`Raw json.RawMessage` | 归一化事件；19 位 ID 为字符串，`ClientContext` 保留 string / string[] 形状，`RawJSON()` 为防御性拷贝且不得整体打印 |
 | `dynamiccard.ClientContextValue` | `Text string` 或 `Values []string` | `client_context` 的单个值：序列化为字符串或字符串数组 |
 | `dynamiccard.CardEventError` | `Field string`；`Reason string` | `NormalizeCardEvent` 的强类型错误，不携带事件体或密文 |
