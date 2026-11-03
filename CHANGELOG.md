@@ -2,8 +2,35 @@
 
 ## Unreleased
 
+- Align the dynamic-card public model with KU「AI 动态消息接入指南」v37
+  (2026-11-03). **Behavior changes for @ only:**
+  `AtOptions.AtAll` / `AtUserIDs` are renamed to `All` / `Users`, the default
+  `Transport` is `body` (the `header` write of `message.header.extra.at` is now
+  an explicit legacy opt-in and is no longer emitted by default), and the body
+  AT node is written as the top-level `message.body =
+  [{"type":"AT","atall":<bool>,"atusers":[...]}]`, a sibling of `contents`.
+  The old `atuserids` / `atagentids` body keys are gone: the platform accepted
+  them with HTTP 200 but clients showed no AT, so a markdown `@<uuapId>` must
+  also appear in the text (`AutoMentionText` injects missing mentions;
+  otherwise `CardRef.Warnings` carries `at_mention_text_missing`).
+  `atall` and `atusers` are independent and may be emitted together, matching
+  the v37 §8.3 example `{"type":"AT","atall":true,"atusers":["a","b"]}`
+  (@all plus named members).
+  `AtAgentIDs` is kept only as a deprecated field and never reaches the wire;
+  `transport: "both"` is rejected locally. Add `ActionBarComponent` /
+  `ActionBarItem` (`action_bar`, keys `ai_tag` / `tts` / `vote_up` / `vote_down`
+  / `forward`, unknown keys and fields pass through) and the top-level
+  `contents.footer` region (`Footer` / `NewFooter`, structurally identical to
+  `body`, carried by send and by a full update). Card events now expose
+  `CardEventActionFooterOperation` with `element_id` = action_bar id,
+  `action.value` = operation key and the original `client_context` object
+  array (`source_platform`, numeric `state` 1/0, `biz_extra`) preserved through
+  `ClientContextValue.Raw`. `UpdateResult.Sequence` is documented as usable as
+  the `enable.sequence` of a subsequent stream and `AckResult.Sequence` stays
+  nullable (only when a `card_update` was applied). No new dependencies.
+
 - Add the AI dynamic-card (scheme `1`) contract foundation as the new public
-  package `bot/dynamiccard`: the seven-component content model (`markdown`,
+  package `bot/dynamiccard`: the eight-component content model (`markdown`,
   `text`, `button`, `input`, `radio_group`, `row`, `column`) with a
   `RawComponent` passthrough and per-component `Extra` flat passthrough (known
   fields win), `NewContent`/`DynamicCardContent`, the three-layer response
@@ -67,19 +94,18 @@
   are unchanged.
 
 - Add structured @ and quoted-reply support to dynamic-card sends. Both
-  `SendRequest` and `StreamOptions` now accept `At *AtOptions` (`AtAll`,
-  `AtUserIDs`, `AtAgentIDs`, `Transport`) and `Reply *ReplyOptions`
-  (`MessageID`, `Digest`, `SenderName`),
-  emitted as `message.header.extra.at` / `.reply` and/or the `message.body` AT
-  node of the first `sendUnifiedMsg`. The header `at` form always carries
-  `{atAll, atUserIds}` (`atUserIds` is never null); the body form is
-  `{"type":"AT","atall":...,"atuserids":[...],"atagentids":[...]}`, omits an
-  empty id list and always emits `atall` (`AtAll=true` emits only
-  `{"type":"AT","atall":true}`). `AtAgentIDs` is capped at `MaxAtAgentIDs` (10)
-  and `Transport` is `header`, `body` or `both` (default `both`); blank ids, an
-  oversized agent list, `atAll` combined with member/robot ids, an unknown
-  transport and a blank `MessageID` fail local `validation` without a request.
-  `MessageID` is always sent as a string so a 19-digit id keeps every digit;
+  `SendRequest` and `StreamOptions` accept `At *AtOptions` (`All`, `Users`,
+  `Transport`, `AutoMentionText`) and `Reply *ReplyOptions`
+  (`MessageID`, `Digest`, `SenderName`), emitted as the top-level `message.body`
+  AT node and/or `message.header.extra.reply` of the first `sendUnifiedMsg`.
+  The default body form is
+  `{"type":"AT","atall":...,"atusers":[...]}`: an empty user list is omitted and
+  `atall` is always emitted (`All=true` without users emits only
+  `{"type":"AT","atall":true}`; `All=true` with users emits both fields).
+  `Transport` is `body` (default) or the legacy
+  `header`; a blank user id and an unknown transport fail local
+  `validation` without a request. `MessageID` is always sent as a string so a
+  19-digit id keeps every digit;
   `FormatReplyMessageID` converts a numeric id and rejects negative or
   IEEE-754-unsafe values. `reply.digest` / `reply.senderName` are omitted when
   empty. `StreamOptions.Raw` exposes the same escape hatch as `SendRequest.Raw`
@@ -87,14 +113,13 @@
   three are preserved; raw can only supplement unknown fields and never
   overrides the typed values or fixed header fields. Without `at`/`reply` the
   request body is unchanged. At/Reply only affect the first send; later
-  enable/append/finish/update cannot change the message header. Additive: no
-  existing method, type, wire field or JSON field name changes.
+  enable/append/finish/update cannot change the message header.
 
-- Write the body form of the AT declaration into `message.body` at the same
-  level as `contents`. An existing caller-provided array under
-  `raw.message.body` is preserved and the SDK AT node is appended after it; a
-  non-array value there is a local `validation` failure when the transport
-  includes body. Without `At` no `message.body` field is written.
+- Write the AT declaration into the top-level `message.body` at the same level
+  as `contents`. An existing caller-provided array under `raw.message.body` is
+  preserved and the SDK AT node is appended after it; a non-array value there is
+  a local `validation` failure when an AT node must be written. Without `At` no
+  `message.body` field is written.
 
 - Fix `CardRef.MessageID` parsing. It now reads
   `data.data.partial.data.messageid` first, then `data.data.messageid` /

@@ -649,19 +649,26 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   `message.contents.scheme="1"`。
 - `SessionID` 非空时原样写入 `message.header.extra.sessionId`；`SessionID`、`At`、
   `Reply` 都为空时省略 `extra`。
-- `At *dynamiccard.AtOptions`（可选）支持群成员 @（`AtUserIDs`）、群机器人 @
-  （`AtAgentIDs`，最多 `MaxAtAgentIDs`=10）和 @全体（`AtAll`）。`Transport` 选择写入
-  位置：`AtTransportHeader` / `AtTransportBody` / `AtTransportBoth`（空值默认 `both`）。
-  header 形式写入 `message.header.extra.at`，且始终同时输出 `atAll` 与 `atUserIds`
-  （`AtUserIDs` 为 nil 时输出 `[]`，不会输出 null）。body 形式写入与 `contents` 同级的
-  `message.body`，节点为 `{"type":"AT","atall":<bool>,"atuserids":[...],"atagentids":[...]}`：
-  空名单省略对应 key，`atall` 始终输出；`AtAll=true` 时只输出
-  `{"type":"AT","atall":true}`。`AtUserIDs` / `AtAgentIDs` 中的空白元素、超过 10 个
-  机器人、`AtAll` 与任一成员/机器人名单同时设置、非法 `Transport` 都在本地返回
-  `validation`，不发请求。Go 的强类型字段使 `atAll` 非 bool、元素非 string 不可表达。
-- 写入 body 形式时，若 `Raw` 已提供数组形式的 `raw.message.body`，SDK 保留该数组并把
-  AT 节点追加到末尾；该位置不是数组时本地返回 `validation`。没有 `At` 时不输出
-  `message.body`。
+- `At *dynamiccard.AtOptions`（可选）支持群成员 @（`Users`）与 @全体（`All`）。
+  KU 接入指南 v37 把 @ 声明放在顶层 `message.body`（与 `contents` 平级）：
+  `message.body = [{"type":"AT","atall":<bool>,"atusers":[...]}]`。`atall` 始终输出；
+  `atusers` 在名单非空时输出，且**与 `atall` 相互独立**——v37 §8.3 的官方示例就是
+  `atall:true` + 非空 `atusers`（@全体 + 指定成员），SDK 不把两者判为互斥。字段名必须
+  是 `atusers`，旧的 `atuserids` / `atagentids` 不是文档契约，客户端不会显示 AT。
+  `All=false` 且名单为空时不输出 `message.body`。名单含空白元素时在本地返回
+  `validation`，不发请求。`Transport` 默认 `AtTransportBody`（即上述写法）；
+  `AtTransportHeader` 是 legacy opt-in，只在需要兼容老调用时输出
+  `message.header.extra.at`（`atAll` + `atUserIds`），默认路径不再生成该字段。
+  `Transport` 现已不接受 `"both"`（v37 下无意义），传其他值本地返回 `validation`。
+- `AutoMentionText`（默认 false）：AT 只声明接收者，正文里的 `@<uuapId>` 才决定显示位置。
+  设为 true 时 SDK 在最靠前的 markdown 组件内容前补齐缺失的 `@<uuapId> `；保持 false
+  且正文缺任一 `@uuapId` 时不改写正文，改为在返回的 `CardRef.Warnings` 中给出
+  `at_mention_text_missing` 告警（不阻塞请求）。
+- `AtAgentIDs` 保留为已废弃字段（`Deprecated: 文档 v37 未定义`），不再产生任何 wire
+  输出，仅用于源码兼容。
+- 写入 AT 节点时，若 `Raw` 已提供数组形式的 `raw.message.body`，SDK 保留该数组并把
+  AT 节点追加到末尾；该位置不是数组时本地返回 `validation`。没有 `At`（或 body 无
+  可写内容）时不输出 `message.body`。
 - `Reply *dynamiccard.ReplyOptions`（可选）写入 `message.header.extra.reply`；
   `MessageID` 必填且始终以字符串发送（19 位 ID 不丢精度），空白时本地返回
   `validation`；`FormatReplyMessageID` 可把数字 ID 转成该字符串形式，负数或超出
@@ -719,10 +726,12 @@ r, err := client.UserAuthorization.List(ctx, userauthorization.ListRequest{Insta
   `Sequence=1`，**不自动 enable**。
 - `ThrottleMs *int`：nil 默认 `1000`，`0` 关闭节流（用 `dynamiccard.Int(0)` 显式关闭）；
   负数本地拒绝。
-- `At` / `Reply` / `Raw` 只作用于 create 阶段那次 `sendUnifiedMsg`：`At`、`Reply`
-  分别写入 `message.header.extra.at` / `.reply`，校验规则与 `Send` 完全一致；
+- `At` / `Reply` / `Raw` 只作用于 create 阶段那次 `sendUnifiedMsg`：`At` 默认写入顶层
+  `message.body` 的 AT 节点、`Reply` 写入 `message.header.extra.reply`，校验规则与
+  `Send` 完全一致（含 `autoMentionText` 与 `at_mention_text_missing`）；
   `Raw` 复用 `SendRequest.Raw` 的补充语义（已知字段优先，强类型 `At` / `Reply`
-  优先）。create 成功后无法再修改消息 header。
+  优先）。create 成功后无法再修改消息 header，enable / append / finish 的公共类型
+  也不提供 AT 入参。
 - `Enable(ctx, content)`：`POST /interactive/message/modifyStreaming`，
   `action="enable"`、`streaming_elements` 至少一项且目标必须是 markdown；空 `content`
   复用当前快照。成功后 `streaming`。重复 enable 由服务端 `1010` 兜底并进入 `failed`，
@@ -788,6 +797,12 @@ _, err = stream.Finish(ctx, nil, dynamiccard.FinishOptions{DelayMs: 4000})
 - 路由键 `event.interactive_msg_card_event`，同时触发 `event.*` 与 `*`；
   `client.Bot.Events.OnCardEvent(handler)` 注册强类型 handler。Webhook 响应本身不是 ACK，
   业务语义回执需另调 `client.Bot.IM.DynamicCard.Ack`（见下一节）。
+- `action_bar` 的赞踩产生 `action.type="footer_operation"`
+  （`dynamiccard.CardEventActionFooterOperation`）：`ElementID` 是 action_bar 的 `id`，
+  `ActionValue` 是被点击的操作 key（`vote_up` / `vote_down`），`ClientContext` 保留平台
+  原始对象数组，可读取 `source_platform`、`state`（1 选中 / 0 取消）与 `biz_extra`。
+  `ClientContext` 的每个值是 `ClientContextValue`：`Text` 暴露字符串/标量文本，`Values`
+  暴露字符串数组，`Raw` 保留原始 JSON，因此数字 `state` 不会退化成带引号字符串。
 - 安全：不记录事件明文、密文、token 或 `encodingAesKey`；`current_msg_content`
   可能很大，完整帧不得整体打印。多实例下进程内去重只能降低重复率，业务仍需按
   `EventId` 自行幂等。
@@ -852,15 +867,30 @@ if result.AlreadyProcessed {
 
 - `NewContent(children ...Component) *DynamicCardContent`：构造
   `{"scheme":"1","body":{"children":[...]}}`；`Scheme` 为空时编码自动补 `"1"`。
-- `DynamicCardContent{Scheme string; Body CardBody}`；
+- `DynamicCardContent{Scheme string; Body CardBody; Footer *Footer}`；
   `CardBody{Config *CardConfig; Children ComponentList}`；
+  `Footer{Config *CardConfig; Children ComponentList}`（`NewFooter(children...)`，
+  编码为 `contents.footer` —— 与 `contents.body` **平级**，不在 body 内部；结构与 body
+  完全一致，省略时不输出 `footer`）；
   `CardConfig{MaxWidthDesktop *int; Spacing *int}`（JSON `max_width_desktop`、`spacing`，
   桌面最大宽度仅在正数时生效）。
-- `Component` 接口要求 `ComponentType() string` 和 `json.Marshaler`。7 个实现：
+- `Component` 接口要求 `ComponentType() string` 和 `json.Marshaler`。8 个实现：
   `MarkdownComponent`（`NewMarkdown`）、`TextComponent`（`NewText`）、
   `ButtonComponent`（`NewButton`）、`InputComponent`（`NewInput`）、
   `RadioGroupComponent`（`NewRadioGroup`）、`RowComponent`（`NewRow`）、
-  `ColumnComponent`（`NewColumn`）。`row`/`column` 的 `children` 可嵌套。
+  `ColumnComponent`（`NewColumn`）、`ActionBarComponent`（`NewActionBar`）。
+  `row`/`column` 的 `children` 可嵌套。
+- `ActionBarComponent{Type; ID string; Actions []ActionBarItem}`：`action_bar` 是纯声明，
+  图标、布局、展示顺序（`ai_tag` → `tts` → `vote_up` → `vote_down` → `forward`）和赞踩
+  状态都由客户端固定，推荐挂在 `contents.footer.children`。`ActionBarItem` 字段为
+  `Key`（`ActionKeyAITag` / `ActionKeyTTS` / `ActionKeyVoteUp` / `ActionKeyVoteDown` /
+  `ActionKeyForward`，未知 key 原样透传）、`Platform`（`ActionPlatformAll` / `PC` /
+  `Mobile`）、`EventEnabled *bool`（仅控制是否产生 `footer_operation` 事件，不影响可点）、
+  `BizExtra`（原样 JSON 字符串）、`Title map[string]string`（如
+  `{"zh_cn":"有用","en_us":"Helpful"}`，`ai_tag` 必填）、`Color`、`URL`、`OpenType`
+  （`ActionOpenTypeNavigation` / `WebView` / `Sidebar`）与 `Extra map[string]any`
+  未知字段透传。本地只校验结构最小集：`id` 非空、`actions` 非 nil、每项 `key` 非空、
+  `ai_tag` 带 `title`；未知 key/字段不拒绝。
 - `RawComponent`（`NewRaw(componentType, id, extra)`）：未知类型、无 id 或不建模的
   组件原样透传；`type`/`id` 优先于同名 extra 字段。
 - 每个组件都有 `Extra map[string]json.RawMessage`（`json:"-"`）：已知字段之外的字段
@@ -1152,20 +1182,21 @@ HTTP 状态：
 | 类型/函数 | 字段（Go 类型；必填/约束） | 编码含义 |
 |-|-|-|
 | `dynamiccard.Service` | `Send(ctx, dynamiccard.SendRequest) (dynamiccard.CardRef, error)`；`Update(ctx, dynamiccard.UpdateRequest) (dynamiccard.UpdateResult, error)`；`NewStream(ctx, dynamiccard.StreamOptions) (*dynamiccard.DynamicCardStream, error)`；`Ack(ctx, dynamiccard.AckRequest) (dynamiccard.AckResult, error)`；`AckEvent(ctx, dynamiccard.CardEvent, dynamiccard.AckData) (dynamiccard.AckResult, error)` | `client.Bot.IM.DynamicCard` 的能力对象 |
-| `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`At *dynamiccard.AtOptions`（可选）；`Reply *dynamiccard.ReplyOptions`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`（`sessionId`/`at`/`reply`）、`message.contents`；raw 只补充未设置字段，强类型 at/reply 优先 |
-| `dynamiccard.AtOptions` | `AtAll bool`；`AtUserIDs []string`（header 中 nil 输出 `[]`）；`AtAgentIDs []string`（≤`MaxAtAgentIDs`=10，仅 body）；`Transport string`（`header`/`body`/`both`，空默认 `both`） | header：`message.header.extra.at`（`atAll` + `atUserIds`）；body：`message.body` AT 节点（`type`/`atall`/`atuserids`/`atagentids`，空名单省略、`atall` 始终输出）；空白元素、超限、`atAll` 冲突与非法 transport 本地拒绝 |
+| `dynamiccard.SendRequest` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`（可选）；`At *dynamiccard.AtOptions`（可选）；`Reply *dynamiccard.ReplyOptions`（可选）；`Content *dynamiccard.DynamicCardContent`（必填）；`Raw map[string]json.RawMessage`（可选补充） | `message.header.toType`/`toId`/`msgType`/`role`/`extra`（`sessionId`/`reply`）、`message.body`（AT 节点）、`message.contents`；raw 只补充未设置字段，强类型 at/reply 优先 |
+| `dynamiccard.AtOptions` | `All bool`；`Users []string`（非空时输出 `atusers`，与 `All` 相互独立）；`AutoMentionText bool`（默认 false）；`Transport string`（`body` 默认 / `header` legacy）；`AtAgentIDs []string`（Deprecated，不产生 wire） | body：顶层 `message.body = [{"type":"AT","atall":<bool>,"atusers":[...]}]`，与 `contents` 平级，`atall` 始终输出、空名单省略 `atusers`（`atall` 与 `atusers` 可同时出现）；header legacy：`message.header.extra.at`（`atAll` + `atUserIds`）；空白 uuapId、`"both"` 或其他 transport 本地 `validation` |
+| `dynamiccard.CardRef.Warnings` | `[]dynamiccard.Warning` | 发送成功的 advisory 告警，例如 `at_mention_text_missing`；不阻塞请求 |
 | `dynamiccard.ReplyOptions` | `MessageID string`（必填，始终按字符串发送）；`Digest string`（空省略）；`SenderName string`（空省略） | `message.header.extra.reply`；19 位 ID 用字符串，`FormatReplyMessageID` 转换安全数字 ID |
 | `dynamiccard.CardRef` | `CardID`、`Secret`、`MsgKey`、`MsgSeqID`、`MessageID`、`CTime string`；`Raw json.RawMessage` | 发送结果；全部按字符串无损输出，`Secret` 敏感不得打印，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.UpdateRequest` | `CardID string`（必填）；`UpdateType dynamiccard.UpdateType`（`full`/`element`）；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填）；`CurrentContent *dynamiccard.DynamicCardContent`（可选基线） | `card_id`、`update_type`、`card_content` 或 `updates`；永不输出 `sequence` |
-| `dynamiccard.UpdateResult` | `CardID string`；`Sequence int64`；`Message string`；`Warnings []dynamiccard.Warning`；`Raw json.RawMessage` | 更新结果；`Sequence=0` 且含 `sequence_missing` 告警表示响应缺省，`RawJSON()` 为防御性拷贝 |
+| `dynamiccard.UpdateResult` | `CardID string`；`Sequence int64`；`Message string`；`Warnings []dynamiccard.Warning`；`Raw json.RawMessage` | 更新结果；`Sequence` 是新的卡片版本，可作为后续流式的 `enable.sequence`；`Sequence=0` 且含 `sequence_missing` 告警表示响应缺省，`RawJSON()` 为防御性拷贝 |
 | `dynamiccard.StreamOptions` | `ToUser string`、`GroupID string`（二选一，非空白）；`SessionID string`；`At *dynamiccard.AtOptions`；`Reply *dynamiccard.ReplyOptions`；`InitialMarkdown string`；`ElementID string`（空默认 `desc`）；`ThrottleMs *int`（nil 默认 1000，`0` 关闭）；`Raw map[string]json.RawMessage` | create 复用 `Send`：只构造 markdown 骨架，不自动 enable；At/Reply/Raw 仅作用于 create 的首次 send |
 | `dynamiccard.DynamicCardStream` | 只读访问器 `CardID()`、`Sequence()`、`State()`、`ElementID()`、`ThrottleMs()`、`Snapshot()`、`StartedAt()`；方法 `Enable(ctx, content)`、`Append(ctx, snapshot)`、`AppendDelta(ctx, delta)`、`Finish(ctx, body, options)` | 流式会话；同卡串行 + latest-wins，`sequence` 只用响应值覆盖 |
 | `dynamiccard.StreamState` | `created` / `streaming` / `finished` / `expired` / `failed` | `State()` 返回值；60 分钟（`StreamLifetime`）后惰性转 `expired` |
 | `dynamiccard.StreamBody` | `Children dynamiccard.ComponentList` | finish 的 `body`；永不输出 `scheme` |
 | `dynamiccard.FinishOptions` | `DelayMs int`（毫秒，默认 0） | finish 前等待；不会自动 sleep |
 | `dynamiccard.StreamResult` | `CardID string`；`Sequence int64`；`State dynamiccard.StreamState`；`Raw json.RawMessage` | 单步结果；`RawJSON()` 为防御性拷贝 |
-| `dynamiccard.CardEvent` | `EventType`、`DeliverType`、`EventID`、`LogID`、`CreateTime string`；`CardID string`；`CurrentSequence int64`；`CurrentContent *dynamiccard.DynamicCardContent`；`MsgBaseMsgID`、`MsgMsgID2`、`SessionID`、`ChatID`、`FromID`、`FromUserID`、`FromUserName`、`ElementID`、`ActionType`、`ActionValue string`；`ChatType int64`；`ClientContext []map[string]dynamiccard.ClientContextValue`；`Raw json.RawMessage` | 归一化事件；19 位 ID 为字符串，`ClientContext` 保留 string / string[] 形状，`RawJSON()` 为防御性拷贝且不得整体打印 |
-| `dynamiccard.ClientContextValue` | `Text string` 或 `Values []string` | `client_context` 的单个值：序列化为字符串或字符串数组 |
+| `dynamiccard.CardEvent` | `EventType`、`DeliverType`、`EventID`、`LogID`、`CreateTime string`；`CardID string`；`CurrentSequence int64`；`CurrentContent *dynamiccard.DynamicCardContent`；`MsgBaseMsgID`、`MsgMsgID2`、`SessionID`、`ChatID`、`FromID`、`FromUserID`、`FromUserName`、`ElementID`、`ActionType`、`ActionValue string`；`ChatType int64`；`ClientContext []map[string]dynamiccard.ClientContextValue`；`Raw json.RawMessage` | 归一化事件；19 位 ID 为字符串，`ClientContext` 保留 string / 标量 / string[] 形状，`footer_operation` 时 `ElementID` 是 action_bar id、`ActionValue` 是操作 key，`RawJSON()` 为防御性拷贝且不得整体打印 |
+| `dynamiccard.ClientContextValue` | `Text string` 或 `Values []string`；`Raw json.RawMessage` | `client_context` 的单个值：序列化为原始 JSON；数字（如 `state`）保留为数字，不变成带引号字符串 |
 | `dynamiccard.CardEventError` | `Field string`；`Reason string` | `NormalizeCardEvent` 的强类型错误，不携带事件体或密文 |
 | `dynamiccard.AckRequest` | `CardID string`、`EventID string`（必填非空白）；`AckData dynamiccard.AckData`（必填）；`ReceivedAt time.Time`（零值表示「刚刚」）；`StrictWindow bool` | `card_id`、`event_id`、`ack_data`；`ReceivedAt` / `StrictWindow` 只用于本地窗口判定，不编码 |
 | `dynamiccard.AckData` | `Code int64`；`Mode dynamiccard.AckMode`；`Toast *dynamiccard.AckToast`；`CardUpdate *dynamiccard.CardUpdate` | `ack_data.code` / `mode` / `toast` / `card_update` |
@@ -1173,8 +1204,11 @@ HTTP 状态：
 | `dynamiccard.AckToast` | `Level string`（`AckToastLevelSuccess`/`Info`/`Warning`/`Error`，空省略表示 `info`）；`Content string`（必填） | `ack_data.toast.level` / `content` |
 | `dynamiccard.CardUpdate` | `UpdateType dynamiccard.UpdateType`；`CardContent *dynamiccard.DynamicCardContent`（full 必填）；`Updates dynamiccard.ComponentList`（element 必填） | `ack_data.card_update`；JSON 编码永不输出 `card_id` / `sequence` |
 | `dynamiccard.AckResult` | `Accepted`、`AlreadyProcessed bool`；`CardID`、`EventID`、`Message string`；`Sequence *int64`；`Mode dynamiccard.AckMode`；`AgeMs int64`；`ProceedWithBusiness bool`；`Warnings []string`；`Raw json.RawMessage` | 回执结果；`AlreadyProcessed` 仍为成功，`ProceedWithBusiness` 仅 `async` 成功时为 `true`，`RawJSON()` 为防御性拷贝 |
-| `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody` | `scheme`（空自动补 `"1"`）、`body` |
+| `dynamiccard.DynamicCardContent` | `Scheme string`（空或 `"1"`）；`Body dynamiccard.CardBody`；`Footer *dynamiccard.Footer`（可选） | `scheme`（空自动补 `"1"`）、`body`、`footer`（与 `body` 平级） |
 | `dynamiccard.CardBody` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList` | `config`、`children` |
+| `dynamiccard.Footer` | `Config *dynamiccard.CardConfig`；`Children dynamiccard.ComponentList`（`NewFooter`） | `contents.footer`；结构与 `body` 一致，nil 时不输出 |
+| `dynamiccard.ActionBarComponent` | `Type`、`ID string`；`Actions []dynamiccard.ActionBarItem`；`Extra map[string]json.RawMessage`（`NewActionBar`） | `type=action_bar`、`id`、`actions`；`id` 非空、`actions` 非 nil，未知字段透传 |
+| `dynamiccard.ActionBarItem` | `Key string`；`Platform string`；`EventEnabled *bool`；`BizExtra string`；`Title map[string]string`；`Color`、`URL`、`OpenType string`；`Extra map[string]any` | `key` / `platform` / `event_enabled` / `biz_extra` / `title` / `color` / `url` / `open_type`；未知 key/字段透传，`ai_tag` 必须有 `title` |
 | `dynamiccard.CardConfig` | `MaxWidthDesktop *int`；`Spacing *int`（可选） | `max_width_desktop`、`spacing` |
 | `dynamiccard.MarkdownComponent` / `TextComponent` | `Type`、`ID`、`Content string`；`Extra map[string]json.RawMessage` | `type`、`id`、`content`，额外字段平铺 |
 | `dynamiccard.Markdown`（`MarkdownHelper`） | `AtUser`、`AtAgent`、`AtAll`、`Color`、`Link`、`Image`、`Divider`、`CodeBlock`、`Table`、`ReplyQuote`、`ButtonGroup`、`AgentFlowStream`、`Join` | 纯字符串渲染，均返回 `(string, error)`；非法参数为 `validation` |
@@ -1195,7 +1229,7 @@ HTTP 状态：
 | `dynamiccard.Warning` | `Code string`；`Message string` | `ValidateContent` 的 advisory 结果，不阻塞请求 |
 | `dynamiccard.ID` | 内部 `int64`；`NewID`、`ParseID`、`Int64()`、`String()` | 序列化为 JSON 字符串；反序列化接受数字、字符串和 `null` |
 
-`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` / `dynamiccard.Float` 均为本地模型与预检辅助，不产生独立请求字段。`dynamiccard.CardEventType`、`dynamiccard.CardEventRoute`、`dynamiccard.IsCardEvent` 与 `dynamiccard.NormalizeCardEvent(payload, raw)` 是事件接收常量与归一化入口，不直接编码为请求；`Dispatcher.OnCardEvent` 为其强类型注册封装。`dynamiccard.AckWindowMs`（4000）、`dynamiccard.AckEventTTL`（10 分钟）与 `dynamiccard.WarningAckWindowExceeded`（`ack_window_exceeded_toast_suppressed`）是回执窗口常量与告警码，不产生独立请求字段。
+`Component`、`ComponentList`、`ValidationOptions`（`SkipSizeCheck` / `SkipDepthCheck`）以及 `dynamiccard.Bool` / `dynamiccard.Int` / `dynamiccard.Float` 均为本地模型与预检辅助，不产生独立请求字段。`dynamiccard.CardEventType`、`dynamiccard.CardEventRoute`、`dynamiccard.CardEventActionFooterOperation`、`dynamiccard.IsCardEvent` 与 `dynamiccard.NormalizeCardEvent(payload, raw)` 是事件接收常量与归一化入口，不直接编码为请求；`Dispatcher.OnCardEvent` 为其强类型注册封装。`dynamiccard.WarningAtMentionTextMissing`（`at_mention_text_missing`）是 AT 正文缺失告警码。`dynamiccard.AckWindowMs`（4000）、`dynamiccard.AckEventTTL`（10 分钟）与 `dynamiccard.WarningAckWindowExceeded`（`ack_window_exceeded_toast_suppressed`）是回执窗口常量与告警码，不产生独立请求字段。
 
 ### User 请求与结果类型
 

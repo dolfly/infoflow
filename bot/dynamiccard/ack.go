@@ -290,7 +290,7 @@ func validateCardUpdate(update CardUpdate) error {
 		if len(update.CardContent.Body.Children) == 0 {
 			return newValidationError("ackData.cardUpdate.cardContent.body.children", "must not be empty")
 		}
-		content := DynamicCardContent{Scheme: SchemeV1, Body: update.CardContent.Body}
+		content := DynamicCardContent{Scheme: SchemeV1, Body: update.CardContent.Body, Footer: update.CardContent.Footer}
 		if _, err := ValidateContent(&content); err != nil {
 			return err
 		}

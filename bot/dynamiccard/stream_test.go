@@ -984,7 +984,7 @@ func TestNewStreamSendsAtReplySessionAndRaw(t *testing.T) {
 		GroupID:         "group_1",
 		SessionID:       "session-1",
 		InitialMarkdown: "# 生成中",
-		At:              &AtOptions{AtUserIDs: []string{"wangyi71"}},
+		At:              &AtOptions{Users: []string{"wangyi71"}},
 		Reply: &ReplyOptions{
 			MessageID:  "1880207593545261334",
 			Digest:     "请处理",
@@ -1024,12 +1024,19 @@ func TestNewStreamSendsAtReplySessionAndRaw(t *testing.T) {
 	if extra["trace"] != "abc" {
 		t.Fatalf("raw escape hatch was dropped: %v", extra)
 	}
-	at := objectAt(t, extra, "at")
-	if at["atAll"] != false {
-		t.Fatalf("raw overrode at.atAll: %v", at["atAll"])
+	// The typed AT goes to the documented top-level message.body node. A raw
+	// header.extra.at is not a v37 field and survives only as raw passthrough.
+	body, ok := objectAt(t, payload, "message")["body"].([]any)
+	if !ok || len(body) != 1 {
+		t.Fatalf("message.body = %v", objectAt(t, payload, "message")["body"])
 	}
-	if ids := stringList(t, at["atUserIds"], "at.atUserIds"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
-		t.Fatalf("raw overrode at.atUserIds: %v", ids)
+	node := body[0].(map[string]any)
+	if ids := stringList(t, node["atusers"], "atusers"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
+		t.Fatalf("atusers = %v", ids)
+	}
+	rawAt := objectAt(t, extra, "at")
+	if rawAt["atAll"] != false {
+		t.Fatalf("raw header at passthrough was dropped: %v", rawAt)
 	}
 	reply := objectAt(t, extra, "reply")
 	if reply["messageId"] != "1880207593545261334" {
@@ -1083,7 +1090,7 @@ func TestNewStreamAtReplyValidationDoesNotSend(t *testing.T) {
 	}{
 		{
 			name:    "blank at user id",
-			options: StreamOptions{GroupID: "g", At: &AtOptions{AtUserIDs: []string{"ok", "  "}}},
+			options: StreamOptions{GroupID: "g", At: &AtOptions{Users: []string{"ok", "  "}}},
 		},
 		{
 			name:    "missing reply message id",

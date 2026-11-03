@@ -3,7 +3,9 @@ package dynamiccard
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -325,5 +327,216 @@ func TestComponentUnmarshalKeepsExtra(t *testing.T) {
 	}
 	if button.Type != ComponentTypeButton {
 		t.Fatalf("type = %q", button.Type)
+	}
+}
+
+// AB-01 / AB-02: an action_bar keeps its id, the fixed type discriminator and
+// the documented fields of each operation key; footer is a sibling of body.
+func TestActionBarSerializesInFooter(t *testing.T) {
+	bar := NewActionBar("ai_ops",
+		ActionBarItem{Key: ActionKeyAITag, Title: map[string]string{"zh_cn": "AI 生成", "en_us": "AI generated"}},
+		NewActionBarItem(ActionKeyTTS),
+		ActionBarItem{Key: ActionKeyVoteUp, EventEnabled: Bool(true), BizExtra: `{"biz_msg_id":"m1"}`},
+		ActionBarItem{Key: ActionKeyVoteDown, EventEnabled: Bool(true), Color: "#999999"},
+		ActionBarItem{
+			Key:      ActionKeyForward,
+			URL:      "https://example.com/a",
+			OpenType: ActionOpenTypeWebView,
+			Platform: ActionPlatformPC,
+		},
+	)
+	content := NewContent(NewMarkdown("desc", "构建完成"))
+	content.Footer = NewFooter(bar)
+
+	decoded := decodeObject(t, mustMarshal(t, content))
+	body, ok := decoded["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("body = %v", decoded["body"])
+	}
+	if _, exists := body["footer"]; exists {
+		t.Fatal("footer must be a sibling of body, not nested inside it")
+	}
+	footer, ok := decoded["footer"].(map[string]any)
+	if !ok {
+		t.Fatalf("footer = %v", decoded["footer"])
+	}
+	children, ok := footer["children"].([]any)
+	if !ok || len(children) != 1 {
+		t.Fatalf("footer children = %v", footer["children"])
+	}
+	component := children[0].(map[string]any)
+	if component["type"] != ComponentTypeActionBar || component["id"] != "ai_ops" {
+		t.Fatalf("action_bar = %v", component)
+	}
+	actions, ok := component["actions"].([]any)
+	if !ok || len(actions) != 5 {
+		t.Fatalf("actions = %v", component["actions"])
+	}
+	wantKeys := []string{ActionKeyAITag, ActionKeyTTS, ActionKeyVoteUp, ActionKeyVoteDown, ActionKeyForward}
+	for index, key := range wantKeys {
+		if got := actions[index].(map[string]any)["key"]; got != key {
+			t.Fatalf("action %d key = %v, want %q", index, got, key)
+		}
+	}
+	aiTag := actions[0].(map[string]any)
+	title, ok := aiTag["title"].(map[string]any)
+	if !ok || title["zh_cn"] != "AI 生成" || title["en_us"] != "AI generated" {
+		t.Fatalf("ai_tag title = %v", aiTag["title"])
+	}
+	if _, exists := aiTag["event_enabled"]; exists {
+		t.Fatalf("unset event_enabled must be omitted: %v", aiTag)
+	}
+	if _, exists := actions[1].(map[string]any)["title"]; exists {
+		t.Fatalf("tts must not synthesize a title: %v", actions[1])
+	}
+	voteUp := actions[2].(map[string]any)
+	if voteUp["event_enabled"] != true || voteUp["biz_extra"] != `{"biz_msg_id":"m1"}` {
+		t.Fatalf("vote_up = %v", voteUp)
+	}
+	voteDown := actions[3].(map[string]any)
+	if voteDown["event_enabled"] != true || voteDown["color"] != "#999999" {
+		t.Fatalf("vote_down = %v", voteDown)
+	}
+	forward := actions[4].(map[string]any)
+	if forward["url"] != "https://example.com/a" || forward["open_type"] != ActionOpenTypeWebView ||
+		forward["platform"] != ActionPlatformPC {
+		t.Fatalf("forward = %v", forward)
+	}
+}
+
+// AB-03: footer and body share the component model, so a decoded footer yields
+// the same typed components as a decoded body.
+func TestFooterDecodesLikeBody(t *testing.T) {
+	payload := `{
+	  "scheme": "1",
+	  "body": {"children": [{"type": "markdown", "id": "m", "content": "x"}]},
+	  "footer": {"children": [
+	    {"type": "action_bar", "id": "ops", "actions": [{"key": "vote_up", "event_enabled": true}]},
+	    {"type": "text", "id": "note", "content": "y"}
+	  ]}
+	}`
+	var content DynamicCardContent
+	if err := json.Unmarshal([]byte(payload), &content); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if content.Footer == nil || len(content.Footer.Children) != 2 {
+		t.Fatalf("footer = %+v", content.Footer)
+	}
+	bar, ok := content.Footer.Children[0].(*ActionBarComponent)
+	if !ok {
+		t.Fatalf("footer[0] = %T, want *ActionBarComponent", content.Footer.Children[0])
+	}
+	if bar.ID != "ops" || bar.ComponentType() != ComponentTypeActionBar {
+		t.Fatalf("action_bar = %+v", bar)
+	}
+	if len(bar.Actions) != 1 || bar.Actions[0].Key != ActionKeyVoteUp ||
+		bar.Actions[0].EventEnabled == nil || !*bar.Actions[0].EventEnabled {
+		t.Fatalf("actions = %+v", bar.Actions)
+	}
+	if _, ok := content.Footer.Children[1].(*TextComponent); !ok {
+		t.Fatalf("footer[1] = %T, want *TextComponent", content.Footer.Children[1])
+	}
+}
+
+// AB-04: an unknown operation key and unknown fields survive a round trip and
+// are never rejected locally.
+func TestActionBarPassesUnknownKeysAndFields(t *testing.T) {
+	payload := `[{"type":"action_bar","id":"ops","theme":"dark",
+	  "actions":[{"key":"future_op","event_enabled":true,"raw_flag":{"nested":1}}]}]`
+	var list ComponentList
+	if err := json.Unmarshal([]byte(payload), &list); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	bar, ok := list[0].(*ActionBarComponent)
+	if !ok {
+		t.Fatalf("component = %T", list[0])
+	}
+	if bar.ID != "ops" || len(bar.Actions) != 1 || bar.Actions[0].Key != "future_op" {
+		t.Fatalf("action_bar = %+v", bar)
+	}
+	if string(bar.Extra["theme"]) != `"dark"` {
+		t.Fatalf("component extra = %v", bar.Extra)
+	}
+	flag, ok := bar.Actions[0].Extra["raw_flag"].(map[string]any)
+	if !ok || flag["nested"] == nil {
+		t.Fatalf("action extra = %v", bar.Actions[0].Extra)
+	}
+	if _, exists := bar.Actions[0].Extra["event_enabled"]; exists {
+		t.Fatalf("known field leaked into extra: %v", bar.Actions[0].Extra)
+	}
+	encoded := string(mustMarshal(t, ComponentList{bar}))
+	for _, want := range []string{`"theme":"dark"`, `"key":"future_op"`, `"nested":1`, `"event_enabled":true`} {
+		if !strings.Contains(encoded, want) {
+			t.Fatalf("round trip lost %s: %s", want, encoded)
+		}
+	}
+	if _, err := ValidateContent(&DynamicCardContent{Body: CardBody{Children: list}}); err != nil {
+		t.Fatalf("unknown key must not be rejected: %v", err)
+	}
+}
+
+// AB-01: the structural minimum of action_bar is enforced locally.
+func TestActionBarValidation(t *testing.T) {
+	cases := []struct {
+		name      string
+		component *ActionBarComponent
+		field     string
+	}{
+		{"missing id", NewActionBar("", NewActionBarItem(ActionKeyVoteUp)), "component.id"},
+		{"nil actions", &ActionBarComponent{Type: ComponentTypeActionBar, ID: "ops"}, "component.actions"},
+		{"empty key", NewActionBar("ops", ActionBarItem{}), "component.actions[0].key"},
+		{"ai_tag without title", NewActionBar("ops", NewActionBarItem(ActionKeyAITag)), "component.actions[0].title"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			content := NewContent(testCase.component)
+			_, err := ValidateContent(content)
+			if err == nil {
+				t.Fatalf("action_bar was accepted: %+v", testCase.component)
+			}
+			var cardErr *DynamicCardError
+			if !errors.As(err, &cardErr) || cardErr.Category != CategoryValidation {
+				t.Fatalf("error = %v, want validation", err)
+			}
+			if !strings.Contains(err.Error(), testCase.field) {
+				t.Fatalf("error = %v, want field %q", err, testCase.field)
+			}
+		})
+	}
+	if _, err := ValidateContent(NewContent(NewActionBar("ops",
+		ActionBarItem{Key: ActionKeyAITag, Title: map[string]string{"zh_cn": "AI"}},
+		NewActionBarItem(ActionKeyVoteUp),
+	))); err != nil {
+		t.Fatalf("valid action_bar was rejected: %v", err)
+	}
+}
+
+// IF-05: body config serializes the documented keys and an explicit zero spacing
+// survives while a nil max width is omitted.
+func TestCardConfigSerializes(t *testing.T) {
+	content := NewContent(NewMarkdown("m", "x"))
+	content.Body.Config = &CardConfig{MaxWidthDesktop: Int(640), Spacing: Int(0)}
+	body := decodeObject(t, mustMarshal(t, content))["body"].(map[string]any)
+	config, ok := body["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("config = %v", body["config"])
+	}
+	if config["max_width_desktop"] != json.Number("640") || config["spacing"] != json.Number("0") {
+		t.Fatalf("config = %v", config)
+	}
+
+	content.Body.Config = &CardConfig{}
+	encoded := mustMarshal(t, content)
+	if strings.Contains(string(encoded), "max_width_desktop") || strings.Contains(string(encoded), "spacing") {
+		t.Fatalf("empty config emitted keys: %s", encoded)
+	}
+
+	var roundTrip DynamicCardContent
+	if err := json.Unmarshal([]byte(`{"scheme":"1","body":{"config":{"max_width_desktop":720,"spacing":12},"children":[]}}`), &roundTrip); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if roundTrip.Body.Config == nil || *roundTrip.Body.Config.MaxWidthDesktop != 720 ||
+		*roundTrip.Body.Config.Spacing != 12 {
+		t.Fatalf("config = %+v", roundTrip.Body.Config)
 	}
 }

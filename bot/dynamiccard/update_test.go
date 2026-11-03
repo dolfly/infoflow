@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -371,5 +372,122 @@ func TestUpdatePayloadHasNoSequenceField(t *testing.T) {
 	}
 	if _, exists := decoded["card_content"]; exists {
 		t.Fatalf("element payload carries card_content: %s", raw)
+	}
+}
+
+// AB-03: a full update carries the top-level footer exactly like a send, and
+// the footer stays a sibling of body on the wire.
+func TestUpdateFullCarriesFooter(t *testing.T) {
+	service, transport := newFakeService(updateFullSuccessResponse)
+	content := NewContent(NewMarkdown("desc", "更新后的内容"))
+	content.Footer = NewFooter(NewActionBar("ai_ops",
+		ActionBarItem{Key: ActionKeyVoteUp, EventEnabled: Bool(true)},
+	))
+	result, err := service.Update(context.Background(), UpdateRequest{
+		CardID:      "card_update_001",
+		UpdateType:  UpdateTypeFull,
+		CardContent: content,
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if result.Sequence != 4 {
+		t.Fatalf("sequence = %d", result.Sequence)
+	}
+	payload := decodePayload(t, transport.payload)
+	cardContent := objectAt(t, payload, "card_content")
+	if _, exists := objectAt(t, cardContent, "body")["footer"]; exists {
+		t.Fatal("footer must not be nested inside body")
+	}
+	footer, ok := cardContent["footer"].(map[string]any)
+	if !ok {
+		t.Fatalf("footer = %v", cardContent["footer"])
+	}
+	children, ok := footer["children"].([]any)
+	if !ok || len(children) != 1 {
+		t.Fatalf("footer children = %v", footer["children"])
+	}
+	bar := children[0].(map[string]any)
+	if bar["type"] != ComponentTypeActionBar || bar["id"] != "ai_ops" {
+		t.Fatalf("action_bar = %v", bar)
+	}
+	actions := bar["actions"].([]any)
+	if actions[0].(map[string]any)["key"] != ActionKeyVoteUp {
+		t.Fatalf("actions = %v", actions)
+	}
+}
+
+// AB-03 / IF-02: an element update can replace an action_bar that lives in the
+// footer, and the baseline index includes footer children so a wrong target id
+// is rejected locally.
+func TestUpdateElementInFooter(t *testing.T) {
+	bar := NewActionBar("ai_ops", ActionBarItem{Key: ActionKeyVoteUp, EventEnabled: Bool(true)})
+	baseline := NewContent(NewMarkdown("desc", "x"))
+	baseline.Footer = NewFooter(bar)
+	service, transport := newFakeService(updateElementSuccessResponse)
+	result, err := service.Update(context.Background(), UpdateRequest{
+		CardID:     "card_update_001",
+		UpdateType: UpdateTypeElement,
+		Updates: ComponentList{
+			NewActionBar("ai_ops",
+				ActionBarItem{Key: ActionKeyAITag, Title: map[string]string{"zh_cn": "AI"}},
+				ActionBarItem{Key: ActionKeyVoteUp, EventEnabled: Bool(true)},
+				ActionBarItem{Key: ActionKeyVoteDown, EventEnabled: Bool(true)},
+			),
+		},
+		CurrentContent: baseline,
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if result.Sequence != 5 {
+		t.Fatalf("sequence = %d", result.Sequence)
+	}
+	payload := decodePayload(t, transport.payload)
+	if _, exists := payload["sequence"]; exists {
+		t.Fatalf("update must never carry sequence: %v", payload)
+	}
+	updates, ok := payload["updates"].([]any)
+	if !ok || len(updates) != 1 {
+		t.Fatalf("updates = %v", payload["updates"])
+	}
+	update := updates[0].(map[string]any)
+	if update["type"] != ComponentTypeActionBar || update["id"] != "ai_ops" {
+		t.Fatalf("update = %v", update)
+	}
+	actions, ok := update["actions"].([]any)
+	if !ok || len(actions) != 3 {
+		t.Fatalf("actions = %v", update["actions"])
+	}
+
+	_, err = service.Update(context.Background(), UpdateRequest{
+		CardID:         "card_update_001",
+		UpdateType:     UpdateTypeElement,
+		Updates:        ComponentList{NewText("missing_in_footer", "x")},
+		CurrentContent: baseline,
+	})
+	var failure *DynamicCardError
+	if !errors.As(err, &failure) || !failure.IsValidation() {
+		t.Fatalf("error = %v, want validation for an unknown footer target", err)
+	}
+}
+
+// AT-08: @ can only be declared on send. The update request and the streaming
+// payloads expose no AT field, so AT cannot be reintroduced on a later call.
+func TestUpdateAndStreamingTypesExposeNoAT(t *testing.T) {
+	types := []reflect.Type{
+		reflect.TypeOf(UpdateRequest{}),
+		reflect.TypeOf(streamEnablePayload{}),
+		reflect.TypeOf(streamAppendPayload{}),
+		reflect.TypeOf(streamFinishPayload{}),
+		reflect.TypeOf(StreamBody{}),
+	}
+	for _, typ := range types {
+		for index := 0; index < typ.NumField(); index++ {
+			name := strings.ToLower(typ.Field(index).Name)
+			if name == "at" || name == "atusers" || strings.Contains(name, "mention") {
+				t.Fatalf("%s exposes AT field %q", typ.Name(), typ.Field(index).Name)
+			}
+		}
 	}
 }

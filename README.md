@@ -146,15 +146,22 @@ AI 动态卡（AI dynamic message，scheme `"1"`）通过 `client.Bot.IM.Dynamic
 `client.Bot.Events.OnCardEvent` 接收用户交互事件，再用 `.Ack` / `.AckEvent` 按
 `sync` / `async` 语义回执（4 秒 / 10 分钟窗口、可选 toast 与组件级 `card_update`）；
 `SendRequest.At` / `.Reply` 与 `StreamOptions.At` / `.Reply` 支持群聊结构化 @ 与引用回复
-（`AtAgentIDs` 最多 10 个，`Transport` 可选 `header` / `body` / `both`，写入
-`message.header.extra.at` / `.reply` 和/或 `message.body` AT 节点，只在首次 send 生效），
-`StreamOptions.Raw` 复用发送的 raw 逃生口；`dynamiccard.Markdown` 提供 @、颜色、代码块、
+（v37 语义：@ 默认写顶层 `message.body` 的 `{"type":"AT","atall":...,"atusers":[...]}`，
+与 `contents` 平级，正文需含 `@uuapId` 才会显示和通知，`AutoMentionText` 可自动补齐；
+`AtAgentIDs` 已废弃且不再产生 wire，`Transport` 默认 `body`、`header` 为 legacy opt-in；
+引用回复写 `message.header.extra.reply`，只在首次 send 生效），
+`StreamOptions.Raw` 复用发送的 raw 逃生口；卡片模型提供 `action_bar` 操作栏
+（`ActionBarComponent` / `ActionBarItem`）与顶层 `contents.footer` 区域，赞踩事件以
+`footer_operation` 回传 `element_id` / `action.value` / 原始 `client_context`；
+`dynamiccard.Markdown` 提供 @、颜色、代码块、
 表格、引用、按钮组和 `agent-flow-stream` 的纯字符串渲染助手；同时提供内容与组件模型、
 `DecodeResponse` 响应判定、
 `DynamicCardError` 错误模型、`ValidateContent` 本地预检和 19 位 `ID` 类型。详见
 [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」。
 
-本语言暂不支持：单聊 `file` 消息发送（本地拒绝）。实时侧不提供 HTTP 框架适配器、通用任意
+本语言暂不支持：单聊 `file` 消息发送（本地拒绝）；动态卡 `action_bar` 的渲染与赞踩状态
+由客户端固定，SDK 只做声明与事件解析（老客户端的兼容话术不在 SDK 处理范围）。
+实时侧不提供 HTTP 框架适配器、通用任意
 路由 client、内置 logger，也不自动恢复回调模式。
 
 ## 常见问题

@@ -1,6 +1,7 @@
 package dynamiccard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -360,46 +361,252 @@ func stringList(t *testing.T, value any, path string) []string {
 	return result
 }
 
-func TestSendGroupWithAtBuildsHeaderExtra(t *testing.T) {
+// AT-01: users are declared in the top-level message.body AT node with the
+// document's atusers field, and the default path writes no header.extra.at.
+func TestSendGroupWithAtWritesBodyNode(t *testing.T) {
 	service, transport := newFakeService(sendSuccessResponse)
 	if _, err := service.Send(context.Background(), SendRequest{
 		GroupID: "group_2002",
-		Content: NewContent(NewText("t1", "已通知群成员")),
-		At:      &AtOptions{AtUserIDs: []string{"wangyi71", "lisi"}},
+		Content: NewContent(NewMarkdown("desc", "@wangyi71 @lisi 已通知")),
+		At:      &AtOptions{Users: []string{"wangyi71", "lisi"}},
 	}); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	payload := decodePayload(t, transport.payload)
-	extra := objectAt(t, payload, "message", "header", "extra")
-	if _, exists := extra[SendSessionIDKey]; exists {
-		t.Fatalf("sessionId must be absent: %v", extra)
+	header := objectAt(t, payload, "message", "header")
+	if _, exists := header["extra"]; exists {
+		t.Fatalf("default transport must not write header.extra: %v", header)
 	}
-	at := objectAt(t, extra, "at")
-	if at["atAll"] != false {
-		t.Fatalf("atAll = %v", at["atAll"])
+	nodes := bodyATNodes(t, payload)
+	if len(nodes) != 1 {
+		t.Fatalf("body AT nodes = %v", nodes)
 	}
-	ids := stringList(t, at["atUserIds"], "at.atUserIds")
+	node := nodes[0].(map[string]any)
+	if node["type"] != "AT" || node["atall"] != false {
+		t.Fatalf("body AT node = %v", node)
+	}
+	ids := stringList(t, node["atusers"], "atusers")
 	if !reflect.DeepEqual(ids, []string{"wangyi71", "lisi"}) {
-		t.Fatalf("atUserIds = %v", ids)
+		t.Fatalf("atusers = %v", ids)
+	}
+	if len(node) != 3 {
+		t.Fatalf("AT node must carry only type/atall/atusers: %v", node)
 	}
 }
 
-func TestSendAtAlwaysEmitsBothFields(t *testing.T) {
+// AT-02: the v37 default never emits the undocumented atuserids / atagentids
+// names nor header.extra.at.
+func TestSendAtUsesOnlyDocumentedFieldNames(t *testing.T) {
 	service, transport := newFakeService(sendSuccessResponse)
 	if _, err := service.Send(context.Background(), SendRequest{
 		GroupID: "group_2002",
-		Content: NewContent(NewText("t1", "hi")),
-		At:      &AtOptions{AtAll: true},
+		Content: NewContent(NewMarkdown("desc", "@wangyi71 hi")),
+		At:      &AtOptions{Users: []string{"wangyi71"}, AtAgentIDs: []string{"1282"}},
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	encoded, err := json.Marshal(transport.payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	for _, forbidden := range []string{"atuserids", "atagentids", "atUserIds", "atAgentIds"} {
+		if bytes.Contains(encoded, []byte(forbidden)) {
+			t.Fatalf("payload must not contain %q: %s", forbidden, encoded)
+		}
+	}
+	payload := decodePayload(t, transport.payload)
+	if _, exists := objectAt(t, payload, "message", "header")["extra"]; exists {
+		t.Fatalf("header.extra must be absent: %v", payload)
+	}
+}
+
+// AT-03: all=true with an empty user list writes only {type, atall}.
+func TestSendAtAllBodyNodeOmitsUsers(t *testing.T) {
+	service, transport := newFakeService(sendSuccessResponse)
+	ref, err := service.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewMarkdown("desc", "@all 开会了")),
+		At:      &AtOptions{All: true},
+	})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	payload := decodePayload(t, transport.payload)
+	nodes := bodyATNodes(t, payload)
+	if len(nodes) != 1 {
+		t.Fatalf("body AT nodes = %v", nodes)
+	}
+	node := nodes[0].(map[string]any)
+	if len(node) != 2 || node["type"] != "AT" || node["atall"] != true {
+		t.Fatalf("all body node = %v", node)
+	}
+	if len(ref.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", ref.Warnings)
+	}
+}
+
+// AT-04: no at, or all=false with an empty user list, emits no message.body.
+func TestSendAtEmptyUsersOmitsBodyNode(t *testing.T) {
+	cases := map[string]*AtOptions{
+		"nil at":      nil,
+		"empty users": {Users: []string{}},
+		"whitespace?": {All: false},
+	}
+	for name, at := range cases {
+		t.Run(name, func(t *testing.T) {
+			service, transport := newFakeService(sendSuccessResponse)
+			if _, err := service.Send(context.Background(), SendRequest{
+				GroupID: "group_2002",
+				Content: NewContent(NewText("t1", "hi")),
+				At:      at,
+			}); err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			payload := decodePayload(t, transport.payload)
+			if _, exists := objectAt(t, payload, "message")["body"]; exists {
+				t.Fatalf("message.body must be absent: %v", payload)
+			}
+		})
+	}
+}
+
+// AT-05: all=true and a non-empty user list are independent and are emitted in
+// the same node, matching the v37 §8.3 example
+// {"type":"AT","atall":true,"atusers":["a","b"]}.
+func TestSendAtAllWithUsersEmitsBothFields(t *testing.T) {
+	service, transport := newFakeService(sendSuccessResponse)
+	ref, err := service.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewMarkdown("desc", "@wangyi71 @lisi 开会了 @all")),
+		At:      &AtOptions{All: true, Users: []string{"wangyi71", "lisi"}},
+	})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if transport.calls != 1 {
+		t.Fatalf("calls = %d", transport.calls)
+	}
+	if len(ref.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", ref.Warnings)
+	}
+	payload := decodePayload(t, transport.payload)
+	nodes := bodyATNodes(t, payload)
+	if len(nodes) != 1 {
+		t.Fatalf("body AT nodes = %v", nodes)
+	}
+	node := nodes[0].(map[string]any)
+	if node["type"] != "AT" || node["atall"] != true {
+		t.Fatalf("body AT node = %v", node)
+	}
+	ids := stringList(t, node["atusers"], "atusers")
+	if !reflect.DeepEqual(ids, []string{"wangyi71", "lisi"}) {
+		t.Fatalf("atusers = %v", ids)
+	}
+	if len(node) != 3 {
+		t.Fatalf("AT node must carry only type/atall/atusers: %v", node)
+	}
+	header := objectAt(t, payload, "message", "header")
+	if _, exists := header["extra"]; exists {
+		t.Fatalf("default transport must not write header.extra: %v", header)
+	}
+}
+
+// AT-06: a missing "@uuapId" is an advisory warning by default, and
+// AutoMentionText injects it into the first markdown component.
+func TestSendAtMentionTextWarningAndAutoFill(t *testing.T) {
+	service, transport := newFakeService(sendSuccessResponse)
+	ref, err := service.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewMarkdown("desc", "处理完成")),
+		At:      &AtOptions{Users: []string{"wangyi71"}},
+	})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if len(ref.Warnings) != 1 || ref.Warnings[0].Code != WarningAtMentionTextMissing {
+		t.Fatalf("warnings = %v, want %s", ref.Warnings, WarningAtMentionTextMissing)
+	}
+	payload := decodePayload(t, transport.payload)
+	children, ok := objectAt(t, payload, "message", "contents", "body")["children"].([]any)
+	if !ok || len(children) != 1 {
+		t.Fatalf("children = %v", children)
+	}
+	markdown := children[0].(map[string]any)
+	if markdown["content"] != "处理完成" {
+		t.Fatalf("content must not be mutated by default: %v", markdown["content"])
+	}
+
+	auto, autoTransport := newFakeService(sendSuccessResponse)
+	autoRef, err := auto.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewMarkdown("desc", "处理完成")),
+		At:      &AtOptions{Users: []string{"wangyi71"}, AutoMentionText: true},
+	})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if len(autoRef.Warnings) != 0 {
+		t.Fatalf("auto mention must resolve the warning: %v", autoRef.Warnings)
+	}
+	autoPayload := decodePayload(t, autoTransport.payload)
+	autoChildren := objectAt(t, autoPayload, "message", "contents", "body")["children"].([]any)
+	if content := autoChildren[0].(map[string]any)["content"]; content != "@wangyi71 处理完成" {
+		t.Fatalf("auto mention content = %v", content)
+	}
+}
+
+// AT-07: transport=header is the legacy opt-in and does not affect the default
+// body path.
+func TestSendAtTransportHeaderLegacy(t *testing.T) {
+	service, transport := newFakeService(sendSuccessResponse)
+	if _, err := service.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewMarkdown("desc", "@wangyi71 hi")),
+		At:      &AtOptions{Users: []string{"wangyi71"}, Transport: AtTransportHeader},
 	}); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	payload := decodePayload(t, transport.payload)
 	at := objectAt(t, payload, "message", "header", "extra", "at")
-	if at["atAll"] != true {
+	if at["atAll"] != false {
 		t.Fatalf("atAll = %v", at["atAll"])
 	}
-	if ids := stringList(t, at["atUserIds"], "at.atUserIds"); len(ids) != 0 {
-		t.Fatalf("atUserIds must be []: %v", ids)
+	if ids := stringList(t, at["atUserIds"], "atUserIds"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
+		t.Fatalf("atUserIds = %v", ids)
+	}
+	if _, exists := objectAt(t, payload, "message")["body"]; exists {
+		t.Fatalf("transport=header must not write message.body: %v", payload)
+	}
+}
+
+// The deprecated atAgentIds field never produces wire output, and the removed
+// "both" transport is rejected with a migration error.
+func TestSendAtLegacyInputs(t *testing.T) {
+	service, transport := newFakeService(sendSuccessResponse)
+	if _, err := service.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewText("t1", "hi")),
+		At:      &AtOptions{AtAgentIDs: []string{"1282"}},
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	payload := decodePayload(t, transport.payload)
+	if _, exists := objectAt(t, payload, "message")["body"]; exists {
+		t.Fatalf("atAgentIds alone must emit no AT node: %v", payload)
+	}
+
+	both, bothTransport := newFakeService(sendSuccessResponse)
+	_, err := both.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: NewContent(NewMarkdown("desc", "x")),
+		At:      &AtOptions{Users: []string{"wangyi71"}, Transport: "both"},
+	})
+	var failure *DynamicCardError
+	if !errors.As(err, &failure) || !failure.IsValidation() {
+		t.Fatalf("error = %v, want validation DynamicCardError", err)
+	}
+	if bothTransport.calls != 0 {
+		t.Fatalf("validation sent %d requests", bothTransport.calls)
 	}
 }
 
@@ -453,8 +660,8 @@ func TestSendAtReplyAndSessionIDAllPreserved(t *testing.T) {
 	if _, err := service.Send(context.Background(), SendRequest{
 		GroupID:   "group_2002",
 		SessionID: "session-1",
-		Content:   NewContent(NewText("t1", "hi")),
-		At:        &AtOptions{AtAll: false, AtUserIDs: []string{"wangyi71"}},
+		Content:   NewContent(NewMarkdown("desc", "@wangyi71 hi")),
+		At:        &AtOptions{Users: []string{"wangyi71"}},
 		Reply:     &ReplyOptions{MessageID: "1880207593545261334"},
 	}); err != nil {
 		t.Fatalf("send: %v", err)
@@ -464,19 +671,16 @@ func TestSendAtReplyAndSessionIDAllPreserved(t *testing.T) {
 	if extra[SendSessionIDKey] != "session-1" {
 		t.Fatalf("sessionId = %v", extra[SendSessionIDKey])
 	}
-	at := objectAt(t, extra, "at")
-	if at["atAll"] != false {
-		t.Fatalf("atAll = %v", at["atAll"])
-	}
-	if ids := stringList(t, at["atUserIds"], "at.atUserIds"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
-		t.Fatalf("atUserIds = %v", ids)
-	}
 	reply := objectAt(t, extra, "reply")
 	if reply["messageId"] != "1880207593545261334" {
 		t.Fatalf("messageId = %v", reply["messageId"])
 	}
-	if len(extra) != 3 {
+	if len(extra) != 2 {
 		t.Fatalf("unexpected header.extra fields: %v", extra)
+	}
+	node := bodyATNodes(t, payload)[0].(map[string]any)
+	if ids := stringList(t, node["atusers"], "atusers"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
+		t.Fatalf("atusers = %v", ids)
 	}
 }
 
@@ -522,11 +726,11 @@ func TestSendAtReplyValidationDoesNotSend(t *testing.T) {
 	}{
 		{
 			name:    "blank at user id",
-			request: SendRequest{GroupID: "g", Content: validContent, At: &AtOptions{AtUserIDs: []string{"ok", "  "}}},
+			request: SendRequest{GroupID: "g", Content: validContent, At: &AtOptions{Users: []string{"ok", "  "}}},
 		},
 		{
 			name:    "empty at user id",
-			request: SendRequest{GroupID: "g", Content: validContent, At: &AtOptions{AtUserIDs: []string{""}}},
+			request: SendRequest{GroupID: "g", Content: validContent, At: &AtOptions{Users: []string{""}}},
 		},
 		{
 			name:    "missing reply message id",
@@ -582,7 +786,7 @@ func TestSendRawAtReplyStrongTypedWins(t *testing.T) {
 		ToUser:    "user_1001",
 		SessionID: "session-1",
 		Content:   NewContent(NewMarkdown("desc", "x")),
-		At:        &AtOptions{AtAll: false, AtUserIDs: []string{"typed"}},
+		At:        &AtOptions{Users: []string{"typed"}},
 		Reply:     &ReplyOptions{MessageID: "typed-id", Digest: "typed-digest"},
 		Raw: map[string]json.RawMessage{
 			"message": json.RawMessage(`{
@@ -604,15 +808,15 @@ func TestSendRawAtReplyStrongTypedWins(t *testing.T) {
 	if extra["trace"] != "abc" {
 		t.Fatalf("unknown raw extra field was dropped: %v", extra)
 	}
-	at := objectAt(t, extra, "at")
-	if at["atAll"] != false {
-		t.Fatalf("raw overrode at.atAll: %v", at["atAll"])
+	// The typed AT wins the documented position: message.body carries it. A raw
+	// header.extra.at is not a v37 field, so it survives only as raw passthrough.
+	node := bodyATNodes(t, payload)[0].(map[string]any)
+	if ids := stringList(t, node["atusers"], "atusers"); !reflect.DeepEqual(ids, []string{"typed"}) {
+		t.Fatalf("raw overrode typed at users: %v", ids)
 	}
-	if ids := stringList(t, at["atUserIds"], "at.atUserIds"); !reflect.DeepEqual(ids, []string{"typed"}) {
-		t.Fatalf("raw overrode at.atUserIds: %v", ids)
-	}
-	if at["rawAtFlag"] != true {
-		t.Fatalf("unknown raw at field was dropped: %v", at)
+	rawAt := objectAt(t, extra, "at")
+	if rawAt["atAll"] != true || rawAt["rawAtFlag"] != true {
+		t.Fatalf("raw header at passthrough was dropped: %v", rawAt)
 	}
 	reply := objectAt(t, extra, "reply")
 	if reply["messageId"] != "typed-id" || reply["digest"] != "typed-digest" {
@@ -633,142 +837,20 @@ func bodyATNodes(t *testing.T, payload map[string]any) []any {
 	return body
 }
 
-// AT-01: transport=body writes only message.body and never header.extra.at.
-func TestSendAtTransportBodyOnly(t *testing.T) {
+// AT-05: an unknown transport is rejected locally without a request.
+func TestSendAtInvalidTransportRejected(t *testing.T) {
 	service, transport := newFakeService(sendSuccessResponse)
-	if _, err := service.Send(context.Background(), SendRequest{
-		GroupID: "group_2002",
-		Content: NewContent(NewText("t1", "hi")),
-		At: &AtOptions{
-			AtUserIDs:  []string{"wangyi71"},
-			AtAgentIDs: []string{"1282"},
-			Transport:  AtTransportBody,
-		},
-	}); err != nil {
-		t.Fatalf("send: %v", err)
+	_, err := service.Send(context.Background(), SendRequest{
+		GroupID: "g",
+		Content: NewContent(NewMarkdown("desc", "x")),
+		At:      &AtOptions{Users: []string{"u"}, Transport: "query"},
+	})
+	var failure *DynamicCardError
+	if !errors.As(err, &failure) || !failure.IsValidation() {
+		t.Fatalf("error = %v, want validation DynamicCardError", err)
 	}
-	payload := decodePayload(t, transport.payload)
-	header := objectAt(t, payload, "message", "header")
-	if extra, exists := header["extra"]; exists {
-		t.Fatalf("transport=body must not write header.extra: %v", extra)
-	}
-	nodes := bodyATNodes(t, payload)
-	if len(nodes) != 1 {
-		t.Fatalf("body AT nodes = %v", nodes)
-	}
-	node := nodes[0].(map[string]any)
-	if node["type"] != "AT" || node["atall"] != false {
-		t.Fatalf("body AT node = %v", node)
-	}
-	if ids := stringList(t, node["atuserids"], "atuserids"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
-		t.Fatalf("atuserids = %v", ids)
-	}
-	if ids := stringList(t, node["atagentids"], "atagentids"); !reflect.DeepEqual(ids, []string{"1282"}) {
-		t.Fatalf("atagentids = %v", ids)
-	}
-}
-
-// AT-02: transport=both (and the default) writes header and body.
-func TestSendAtTransportBoth(t *testing.T) {
-	for _, transportValue := range []string{AtTransportBoth, ""} {
-		service, transport := newFakeService(sendSuccessResponse)
-		if _, err := service.Send(context.Background(), SendRequest{
-			GroupID: "group_2002",
-			Content: NewContent(NewText("t1", "hi")),
-			At:      &AtOptions{AtUserIDs: []string{"wangyi71"}, Transport: transportValue},
-		}); err != nil {
-			t.Fatalf("send: %v", err)
-		}
-		payload := decodePayload(t, transport.payload)
-		at := objectAt(t, payload, "message", "header", "extra", "at")
-		if at["atAll"] != false {
-			t.Fatalf("header at = %v", at)
-		}
-		nodes := bodyATNodes(t, payload)
-		node := nodes[0].(map[string]any)
-		if node["type"] != "AT" || node["atall"] != false {
-			t.Fatalf("body AT node = %v", node)
-		}
-	}
-}
-
-// An atAgentIds-only declaration still writes the header member form.
-func TestSendAtAgentIDsOnlyKeepsHeaderForm(t *testing.T) {
-	service, transport := newFakeService(sendSuccessResponse)
-	if _, err := service.Send(context.Background(), SendRequest{
-		GroupID: "group_2002",
-		Content: NewContent(NewText("t1", "hi")),
-		At:      &AtOptions{AtAgentIDs: []string{"1282"}},
-	}); err != nil {
-		t.Fatalf("send: %v", err)
-	}
-	payload := decodePayload(t, transport.payload)
-	at := objectAt(t, payload, "message", "header", "extra", "at")
-	if at["atAll"] != false || len(stringList(t, at["atUserIds"], "at.atUserIds")) != 0 {
-		t.Fatalf("header at = %v", at)
-	}
-	node := bodyATNodes(t, payload)[0].(map[string]any)
-	if ids := stringList(t, node["atagentids"], "atagentids"); !reflect.DeepEqual(ids, []string{"1282"}) {
-		t.Fatalf("atagentids = %v", ids)
-	}
-	if _, exists := node["atuserids"]; exists {
-		t.Fatalf("empty atuserids must be omitted: %v", node)
-	}
-}
-
-// AT-02b: atAll=true writes only {type, atall} to the body.
-func TestSendAtAllBodyNodeOmitsIDs(t *testing.T) {
-	service, transport := newFakeService(sendSuccessResponse)
-	if _, err := service.Send(context.Background(), SendRequest{
-		GroupID: "group_2002",
-		Content: NewContent(NewText("t1", "hi")),
-		At:      &AtOptions{AtAll: true},
-	}); err != nil {
-		t.Fatalf("send: %v", err)
-	}
-	payload := decodePayload(t, transport.payload)
-	nodes := bodyATNodes(t, payload)
-	node := nodes[0].(map[string]any)
-	if len(node) != 2 || node["type"] != "AT" || node["atall"] != true {
-		t.Fatalf("atAll body node = %v", node)
-	}
-}
-
-// AT-03 / AT-04 / AT-05: local validation never sends a request.
-func TestSendAtExtensionValidationDoesNotSend(t *testing.T) {
-	validContent := NewContent(NewMarkdown("desc", "x"))
-	elevenAgents := make([]string, 11)
-	for i := range elevenAgents {
-		elevenAgents[i] = "agent"
-	}
-	cases := []struct {
-		name string
-		at   *AtOptions
-	}{
-		{"atAll with members", &AtOptions{AtAll: true, AtUserIDs: []string{"u"}}},
-		{"atAll with agents", &AtOptions{AtAll: true, AtAgentIDs: []string{"1282"}}},
-		{"eleven agents", &AtOptions{AtAgentIDs: elevenAgents}},
-		{"blank agent id", &AtOptions{AtAgentIDs: []string{"ok", "  "}}},
-		{"empty agent id", &AtOptions{AtAgentIDs: []string{""}}},
-		{"invalid transport", &AtOptions{AtUserIDs: []string{"u"}, Transport: "query"}},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			service, transport := newFakeService(sendSuccessResponse)
-			_, err := service.Send(context.Background(), SendRequest{
-				GroupID: "g", Content: validContent, At: testCase.at,
-			})
-			if err == nil {
-				t.Fatal("expected validation error")
-			}
-			var failure *DynamicCardError
-			if !errors.As(err, &failure) || !failure.IsValidation() {
-				t.Fatalf("error = %v, want validation DynamicCardError", err)
-			}
-			if transport.calls != 0 {
-				t.Fatalf("validation sent %d requests", transport.calls)
-			}
-		})
+	if transport.calls != 0 {
+		t.Fatalf("validation sent %d requests", transport.calls)
 	}
 }
 
@@ -779,7 +861,7 @@ func TestSendAtTransportBodyAppendsRawBody(t *testing.T) {
 	if _, err := service.Send(context.Background(), SendRequest{
 		GroupID: "group_2002",
 		Content: NewContent(NewText("t1", "hi")),
-		At:      &AtOptions{AtUserIDs: []string{"wangyi71"}, Transport: AtTransportBody},
+		At:      &AtOptions{Users: []string{"wangyi71"}},
 		Raw: map[string]json.RawMessage{
 			"message": json.RawMessage(`{"body":[{"type":"AT","atall":false,"atuserids":["raw-user"]}],"trace":"abc"}`),
 		},
@@ -796,7 +878,7 @@ func TestSendAtTransportBodyAppendsRawBody(t *testing.T) {
 		t.Fatalf("raw node was not preserved first: %v", first)
 	}
 	second := nodes[1].(map[string]any)
-	if ids := stringList(t, second["atuserids"], "sdk atuserids"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
+	if ids := stringList(t, second["atusers"], "sdk atusers"); !reflect.DeepEqual(ids, []string{"wangyi71"}) {
 		t.Fatalf("sdk AT node was not appended: %v", second)
 	}
 	if message := objectAt(t, payload, "message"); message["trace"] != "abc" {
@@ -812,7 +894,7 @@ func TestSendAtTransportBodyAppendsRawBody(t *testing.T) {
 			_, err := service.Send(context.Background(), SendRequest{
 				GroupID: "group_2002",
 				Content: NewContent(NewText("t1", "hi")),
-				At:      &AtOptions{AtUserIDs: []string{"wangyi71"}, Transport: AtTransportBody},
+				At:      &AtOptions{Users: []string{"wangyi71"}},
 				Raw:     map[string]json.RawMessage{"message": json.RawMessage(rawBody)},
 			})
 			if err == nil {
@@ -949,5 +1031,43 @@ func TestSendMessageIDFallsBackToMsgKey(t *testing.T) {
 	}
 	if ref.MessageID != "1879549251012710400" || ref.MsgKey != "1879549251012710400" {
 		t.Fatalf("messageId = %q, msgKey = %q", ref.MessageID, ref.MsgKey)
+	}
+}
+
+// AB-03: a send carries the top-level contents.footer (a sibling of body) with
+// the same component model, including action_bar.
+func TestSendCarriesFooter(t *testing.T) {
+	service, transport := newFakeService(sendSuccessResponse)
+	content := NewContent(NewMarkdown("desc", "构建完成"))
+	content.Footer = NewFooter(NewActionBar("ai_ops",
+		ActionBarItem{Key: ActionKeyAITag, Title: map[string]string{"zh_cn": "AI 生成"}},
+		ActionBarItem{Key: ActionKeyVoteUp, EventEnabled: Bool(true)},
+	))
+	if _, err := service.Send(context.Background(), SendRequest{
+		GroupID: "group_2002",
+		Content: content,
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	payload := decodePayload(t, transport.payload)
+	contents := objectAt(t, payload, "message", "contents")
+	if _, exists := objectAt(t, payload, "message", "contents", "body")["footer"]; exists {
+		t.Fatalf("footer must not be nested inside contents.body: %v", contents)
+	}
+	footer, ok := contents["footer"].(map[string]any)
+	if !ok {
+		t.Fatalf("contents.footer = %v", contents["footer"])
+	}
+	children, ok := footer["children"].([]any)
+	if !ok || len(children) != 1 {
+		t.Fatalf("footer children = %v", footer["children"])
+	}
+	bar := children[0].(map[string]any)
+	if bar["type"] != ComponentTypeActionBar || bar["id"] != "ai_ops" {
+		t.Fatalf("action_bar = %v", bar)
+	}
+	actions, ok := bar["actions"].([]any)
+	if !ok || len(actions) != 2 || actions[1].(map[string]any)["key"] != ActionKeyVoteUp {
+		t.Fatalf("actions = %v", bar["actions"])
 	}
 }

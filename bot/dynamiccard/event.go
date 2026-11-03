@@ -14,40 +14,70 @@ const (
 	CardEventType = "INTERACTIVE_MSG_CARD_EVENT"
 	// CardEventRoute is the dispatcher route of a normalized card event.
 	CardEventRoute = "event.interactive_msg_card_event"
+	// CardEventActionFooterOperation is the action.type of an action_bar vote
+	// click. Its action.value is the clicked operation key (vote_up / vote_down)
+	// and element_id is the action_bar id.
+	CardEventActionFooterOperation = "footer_operation"
 )
 
-// ClientContextValue is one `client_context` value: either a single string or
-// an array of strings. Exactly one form is serialized; the SDK never fills
-// empty values or reorders the array.
+// ClientContextValue is one `client_context` value: a single JSON scalar, an
+// array of strings, or any other scalar the platform may send. Text and Values
+// expose the documented string/array forms; Raw always keeps the exact original
+// JSON, so numeric fields such as a footer_operation `state` (1 selected / 0
+// cancelled) are not lost.
 type ClientContextValue struct {
 	Text   string
 	Values []string
+	Raw    json.RawMessage
 }
 
-// UnmarshalJSON accepts a JSON string or an array of strings.
+// UnmarshalJSON accepts a JSON string, an array of strings, or any other JSON
+// scalar (number, boolean, null) and stores the exact original JSON in Raw.
+// Objects and nested arrays are rejected because client_context values are
+// scalars or string lists.
 func (v *ClientContextValue) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) > 0 && trimmed[0] == '[' {
+	if len(trimmed) == 0 {
+		return fmt.Errorf("client context value must not be empty")
+	}
+	switch trimmed[0] {
+	case '[':
 		var values []string
 		if err := json.Unmarshal(trimmed, &values); err != nil {
 			return fmt.Errorf("client context value must be an array of strings")
 		}
 		v.Text = ""
 		v.Values = values
-		return nil
+	case '"':
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return fmt.Errorf("client context value must be a string")
+		}
+		v.Text = text
+		v.Values = nil
+	case '{':
+		return fmt.Errorf("client context value must be a string or a scalar")
+	default:
+		if !json.Valid(trimmed) {
+			return fmt.Errorf("client context value must be valid JSON")
+		}
+		if bytes.Equal(trimmed, []byte("null")) {
+			v.Text = ""
+		} else {
+			v.Text = string(trimmed)
+		}
+		v.Values = nil
 	}
-	var text string
-	if err := json.Unmarshal(trimmed, &text); err != nil {
-		return fmt.Errorf("client context value must be a string or an array of strings")
-	}
-	v.Text = text
-	v.Values = nil
+	v.Raw = append(json.RawMessage(nil), trimmed...)
 	return nil
 }
 
-// MarshalJSON emits the string form or the array form, whichever is set. An
-// empty value emits the empty string.
+// MarshalJSON emits the original JSON when present, otherwise the array or
+// string form. An empty value emits the empty string.
 func (v ClientContextValue) MarshalJSON() ([]byte, error) {
+	if len(v.Raw) > 0 {
+		return append([]byte(nil), v.Raw...), nil
+	}
 	if v.Values != nil {
 		return json.Marshal(v.Values)
 	}
@@ -78,9 +108,14 @@ type CardEvent struct {
 	FromUserID      string
 	FromUserName    string
 	ElementID       string
-	ActionType      string
-	ActionValue     string
-	ClientContext   []map[string]ClientContextValue
+	// ActionType is the original action.type. Besides the documented submit
+	// values it can be CardEventActionFooterOperation for an action_bar vote.
+	ActionType  string
+	ActionValue string
+	// ClientContext preserves the original client_context object array. For a
+	// footer_operation it carries source_platform, state and biz_extra; it is
+	// never trimmed by the input/radio_group view rules.
+	ClientContext []map[string]ClientContextValue
 
 	Raw json.RawMessage
 }

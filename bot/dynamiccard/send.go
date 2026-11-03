@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -27,11 +28,12 @@ const (
 // SendRequest is one sendUnifiedMsg request. Exactly one of ToUser and GroupID
 // must be non-blank; the SDK derives header.toType and header.toId from it.
 // SessionID is passed through verbatim to header.extra.sessionId and is omitted
-// when empty. At and Reply add structured @ and quoted-message metadata to
-// header.extra and are only observed on this first send. Content must be scheme
-// "1" (empty is normalized to "1"). Raw is an escape hatch: it only supplements
-// fields the SDK did not already set, so a raw known field can never override
-// the SDK-built value (typed At/Reply win over the same raw path).
+// when empty. At declares the top-level message.body AT node (see AtOptions) and
+// Reply adds quoted-message metadata to header.extra.reply; both are only
+// observed on this first send. Content must be scheme "1" (empty is normalized
+// to "1"). Raw is an escape hatch: it only supplements fields the SDK did not
+// already set, so a raw known field can never override the SDK-built value
+// (typed At/Reply win over the same raw path).
 type SendRequest struct {
 	ToUser    string
 	GroupID   string
@@ -42,42 +44,55 @@ type SendRequest struct {
 	Raw       map[string]json.RawMessage
 }
 
-// AtOptions is the structured group-chat @ metadata of the first
-// sendUnifiedMsg. It is carried in message.header.extra.at and/or the
-// message.body AT node and has no effect on later enable/append/finish/update
-// calls. When At is set, header.extra.at always emits both atAll and atUserIds
-// and atUserIds is never null. Every entry must be non-blank; a blank entry is
-// rejected with a validation error before any request. Go's typed fields make a
-// non-boolean atAll or a non-string entry unrepresentable.
+// AtOptions is the @ declaration of the first sendUnifiedMsg, matching the
+// KU「AI 动态消息接入指南」v37 contract. By default it is written to the top-level
+// message.body as one {"type":"AT","atall":<bool>,"atusers":[...]} node, which is
+// a sibling of contents and not contents.body. The markdown text must also
+// contain "@<uuapId>" for each mentioned user, otherwise the client renders no
+// highlight and no notification; the SDK reports that as the advisory
+// WarningAtMentionTextMissing and can inject it when AutoMentionText is true.
 //
-// AtAgentIDs lists group robots (@群内机器人) and is only written to
-// message.body; the header has no robot field. Transport selects where the
-// declaration is written and defaults to AtTransportBoth.
+// AT can only be set on send. Update and the streaming enable/append/finish
+// inputs expose no AT field.
 type AtOptions struct {
-	// AtAll mentions every group member (@全体成员); mutually exclusive with
-	// AtUserIDs and AtAgentIDs.
-	AtAll bool
-	// AtUserIDs lists the group member ids to mention; nil is emitted as [].
-	AtUserIDs []string
-	// AtAgentIDs lists the group robot ids to mention (at most MaxAtAgentIDs);
-	// non-blank entries only. Written to message.body only.
-	AtAgentIDs []string
-	// Transport is AtTransportHeader, AtTransportBody, AtTransportBoth, or
-	// empty for the default AtTransportBoth.
+	// All mentions every group member (@全体成员). It is independent of Users:
+	// v37 §8.3 officially combines atall=true with a non-empty atusers list, so
+	// both are emitted in the same node.
+	All bool
+	// Users lists the group member uuapIds to mention. Elements must be
+	// non-blank. Every non-empty list is emitted regardless of All; with All
+	// false and an empty list no AT node is emitted.
+	Users []string
+	// AutoMentionText prepends "@<uuapId>" for every missing user to the first
+	// markdown component. When false (the default) a missing mention only
+	// produces the WarningAtMentionTextMissing advisory.
+	AutoMentionText bool
+	// Transport selects the wire position and defaults to AtTransportBody.
+	// AtTransportHeader is the legacy opt-in that writes header.extra.at
+	// {atAll, atUserIds} instead of the documented message.body node.
 	Transport string
+	// AtAgentIDs is deprecated and retained only for source compatibility.
+	//
+	// Deprecated: the v37 document does not define group-robot @ for dynamic
+	// messages, so this field never produces wire output. Pass such nodes
+	// through SendRequest.Raw instead.
+	AtAgentIDs []string
 }
 
 // AT transport positions accepted by AtOptions.Transport.
 const (
-	// AtTransportHeader writes only message.header.extra.at.
+	// AtTransportHeader is the legacy opt-in that writes the undocumented
+	// message.header.extra.at {atAll, atUserIds} object and no message.body node.
 	AtTransportHeader = "header"
-	// AtTransportBody writes only the message.body AT node.
+	// AtTransportBody writes the documented top-level message.body AT node. It
+	// is the default.
 	AtTransportBody = "body"
-	// AtTransportBoth writes both positions; it is the default.
-	AtTransportBoth = "both"
 )
 
-// MaxAtAgentIDs is the maximum number of group robots in one AT declaration.
+// MaxAtAgentIDs is the former limit of AtOptions.AtAgentIDs.
+//
+// Deprecated: the v37 document does not define group-robot @ for dynamic
+// messages and the SDK no longer emits atagentids.
 const MaxAtAgentIDs = 10
 
 // ReplyOptions is the quoted-message metadata of the first sendUnifiedMsg. It is
@@ -118,7 +133,8 @@ func FormatReplyMessageID(value int64) (string, error) {
 
 // CardRef is the normalized result of a successful send. All platform
 // identifiers are strings so a 19-digit msgKey never loses precision. Secret is
-// sensitive and must never be logged.
+// sensitive and must never be logged. Warnings carries advisory findings such as
+// WarningAtMentionTextMissing; it never blocks the send.
 type CardRef struct {
 	CardID    string
 	Secret    string
@@ -126,6 +142,7 @@ type CardRef struct {
 	MsgSeqID  string
 	MessageID string
 	CTime     string
+	Warnings  []Warning
 	Raw       json.RawMessage
 }
 
@@ -140,7 +157,7 @@ func (r CardRef) RawJSON() json.RawMessage {
 // gateway or business failure is returned as the unified error; send is never
 // retried automatically, including for 6001 and 9001.
 func (s Service) Send(ctx context.Context, request SendRequest) (CardRef, error) {
-	payload, err := buildSendPayload(request)
+	payload, warnings, err := buildSendPayload(request)
 	if err != nil {
 		return CardRef{}, err
 	}
@@ -148,38 +165,55 @@ func (s Service) Send(ctx context.Context, request SendRequest) (CardRef, error)
 	if err != nil {
 		return CardRef{}, err
 	}
-	return parseCardRef(response)
+	ref, err := parseCardRef(response)
+	if err != nil {
+		return CardRef{}, err
+	}
+	ref.Warnings = warnings
+	return ref, nil
 }
 
-func buildSendPayload(request SendRequest) (map[string]json.RawMessage, error) {
+func buildSendPayload(request SendRequest) (map[string]json.RawMessage, []Warning, error) {
 	hasUser := strings.TrimSpace(request.ToUser) != ""
 	hasGroup := strings.TrimSpace(request.GroupID) != ""
 	switch {
 	case hasUser && hasGroup:
-		return nil, newValidationError("target", "toUser and groupId are mutually exclusive")
+		return nil, nil, newValidationError("target", "toUser and groupId are mutually exclusive")
 	case !hasUser && !hasGroup:
-		return nil, newValidationError("target", "one of toUser or groupId is required")
+		return nil, nil, newValidationError("target", "one of toUser or groupId is required")
 	}
 	if request.Content == nil {
-		return nil, newValidationError("content", "must not be nil")
+		return nil, nil, newValidationError("content", "must not be nil")
 	}
 	if request.Content.Scheme != "" && request.Content.Scheme != SchemeV1 {
-		return nil, newValidationError("scheme", `must be "1"`)
+		return nil, nil, newValidationError("scheme", `must be "1"`)
 	}
 	if len(request.Content.Body.Children) == 0 {
-		return nil, newValidationError("content.body.children", "must not be empty")
-	}
-	if _, err := ValidateContent(request.Content); err != nil {
-		return nil, err
+		return nil, nil, newValidationError("content.body.children", "must not be empty")
 	}
 
 	at, err := normalizeSendAt(request.At)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	children := request.Content.Body.Children
+	var mentionWarnings []Warning
+	if at != nil && len(at.users) > 0 {
+		children, mentionWarnings = applyAtMention(children, at)
+	}
+	contents := DynamicCardContent{Scheme: SchemeV1, Body: request.Content.Body, Footer: request.Content.Footer}
+	contents.Body.Children = children
+	contentWarnings, err := ValidateContent(&contents)
+	if err != nil {
+		return nil, nil, err
+	}
+	warnings := make([]Warning, 0, len(contentWarnings)+len(mentionWarnings))
+	warnings = append(warnings, contentWarnings...)
+	warnings = append(warnings, mentionWarnings...)
+
 	extra, err := buildSendExtra(request, at)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	toType := SendToTypeSingle
 	toID := map[string]string{"toUser": request.ToUser}
@@ -196,28 +230,31 @@ func buildSendPayload(request SendRequest) (map[string]json.RawMessage, error) {
 	if extra != nil {
 		header["extra"] = extra
 	}
-	contents := DynamicCardContent{Scheme: SchemeV1, Body: request.Content.Body}
 	message := map[string]any{
 		"header":   header,
 		"contents": contents,
 	}
-	if at != nil && at.transport != AtTransportHeader {
+	if at != nil && at.transport == AtTransportBody && at.hasBodyNode() {
 		body, err := buildSendMessageBody(request.Raw, at.bodyNode())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		message["body"] = body
 	}
 	known := map[string]any{"message": message}
 	encoded, err := json.Marshal(known)
 	if err != nil {
-		return nil, newValidationError("content", "cannot be encoded: "+err.Error())
+		return nil, nil, newValidationError("content", "cannot be encoded: "+err.Error())
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &fields); err != nil {
-		return nil, newValidationError("content", "cannot be encoded: "+err.Error())
+		return nil, nil, newValidationError("content", "cannot be encoded: "+err.Error())
 	}
-	return mergeUnknownFields(fields, request.Raw)
+	merged, err := mergeUnknownFields(fields, request.Raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return merged, warnings, nil
 }
 
 // buildSendExtra builds header.extra from sessionId, at and reply. It returns
@@ -234,7 +271,7 @@ func buildSendExtra(request SendRequest, at *sendAt) (map[string]any, error) {
 	if request.SessionID != "" {
 		extra[SendSessionIDKey] = request.SessionID
 	}
-	if at != nil && at.transport != AtTransportBody {
+	if at != nil && at.transport == AtTransportHeader {
 		extra["at"] = at.headerNode()
 	}
 	if reply != nil {
@@ -248,49 +285,47 @@ func buildSendExtra(request SendRequest, at *sendAt) (map[string]any, error) {
 
 // sendAt is the validated, normalized form of AtOptions.
 type sendAt struct {
-	atAll     bool
-	userIDs   []string
-	agentIDs  []string
+	all       bool
+	users     []string
+	autoText  bool
 	transport string
 }
 
+// hasBodyNode reports whether at least one documented AT node is declared.
+// all=false with an empty user list must not emit an empty AT shell.
+func (a *sendAt) hasBodyNode() bool {
+	return a != nil && (a.all || len(a.users) > 0)
+}
+
 // normalizeSendAt validates AtOptions and resolves the default transport. Go's
-// typed fields make a non-boolean atAll or a non-string element
-// unrepresentable; blank elements, an oversized agent list, an atAll/member
-// conflict and an unknown transport are rejected locally.
+// typed fields make a non-boolean all or a non-string element unrepresentable;
+// blank elements and an unknown transport are rejected locally. All and Users
+// are independent and may be combined. The legacy "both" transport is rejected
+// with a migration hint.
 func normalizeSendAt(options *AtOptions) (*sendAt, error) {
 	if options == nil {
 		return nil, nil
 	}
 	transport := options.Transport
 	if transport == "" {
-		transport = AtTransportBoth
+		transport = AtTransportBody
 	}
 	switch transport {
-	case AtTransportHeader, AtTransportBody, AtTransportBoth:
+	case AtTransportHeader, AtTransportBody:
+	case "both":
+		return nil, newValidationError("at.transport",
+			`the legacy "both" value is no longer supported; use "body" or "header"`)
 	default:
-		return nil, newValidationError("at.transport", `must be "header", "body" or "both"`)
+		return nil, newValidationError("at.transport", `must be "header" or "body"`)
 	}
-	userIDs, err := normalizeAtIDs(options.AtUserIDs, "at.atUserIds")
+	users, err := normalizeAtIDs(options.Users, "at.users")
 	if err != nil {
 		return nil, err
-	}
-	agentIDs, err := normalizeAtIDs(options.AtAgentIDs, "at.atAgentIds")
-	if err != nil {
-		return nil, err
-	}
-	if len(agentIDs) > MaxAtAgentIDs {
-		return nil, newValidationError("at.atAgentIds",
-			"must not contain more than 10 entries")
-	}
-	if options.AtAll && (len(userIDs) > 0 || len(agentIDs) > 0) {
-		return nil, newValidationError("at.atAll",
-			"cannot be combined with atUserIds or atAgentIds")
 	}
 	return &sendAt{
-		atAll:     options.AtAll,
-		userIDs:   userIDs,
-		agentIDs:  agentIDs,
+		all:       options.All,
+		users:     users,
+		autoText:  options.AutoMentionText,
 		transport: transport,
 	}, nil
 }
@@ -306,29 +341,113 @@ func normalizeAtIDs(values []string, field string) ([]string, error) {
 	return result, nil
 }
 
-// headerNode renders message.header.extra.at; both fields are always present.
+// headerNode renders the legacy message.header.extra.at object; both fields are
+// always present and atUserIds is never null.
 func (a *sendAt) headerNode() map[string]any {
+	users := a.users
+	if users == nil {
+		users = []string{}
+	}
 	return map[string]any{
-		"atAll":     a.atAll,
-		"atUserIds": a.userIDs,
+		"atAll":     a.all,
+		"atUserIds": users,
 	}
 }
 
-// bodyNode renders the message.body {"type":"AT"} node. Empty member/robot
-// lists omit their key and atall is always present; atAll=true emits only the
-// type and atall fields.
+// bodyNode renders the documented message.body {"type":"AT"} node. atall is
+// always present and every non-empty member list is emitted, independently of
+// atall: the v37 §8.3 example is
+// {"type":"AT","atall":true,"atusers":["a","b"]}, so @all plus named members is
+// a supported combination and must not be split across nodes.
 func (a *sendAt) bodyNode() map[string]any {
-	node := map[string]any{"type": "AT", "atall": a.atAll}
-	if a.atAll {
-		return node
-	}
-	if len(a.userIDs) > 0 {
-		node["atuserids"] = a.userIDs
-	}
-	if len(a.agentIDs) > 0 {
-		node["atagentids"] = a.agentIDs
+	node := map[string]any{"type": "AT", "atall": a.all}
+	if len(a.users) > 0 {
+		node["atusers"] = a.users
 	}
 	return node
+}
+
+// applyAtMention checks that the markdown text contains "@<uuapId>" for every
+// mentioned user. With AutoMentionText an explicit copy of the content tree is
+// returned with the missing mentions prepended to the first markdown component;
+// otherwise each missing user produces WarningAtMentionTextMissing. The caller's
+// component tree is never mutated.
+func applyAtMention(children ComponentList, at *sendAt) (ComponentList, []Warning) {
+	markdown := findFirstMarkdown(children)
+	var missing []string
+	for _, user := range at.users {
+		if markdown == nil || !strings.Contains(markdown.Content, "@"+user) {
+			missing = append(missing, user)
+		}
+	}
+	if len(missing) == 0 {
+		return children, nil
+	}
+	if at.autoText && markdown != nil {
+		prefix := "@" + strings.Join(missing, " @") + " "
+		if updated, ok := prependMention(children, prefix); ok {
+			return updated, nil
+		}
+	}
+	warnings := make([]Warning, 0, len(missing))
+	for _, user := range missing {
+		warnings = append(warnings, Warning{
+			Code:    WarningAtMentionTextMissing,
+			Message: fmt.Sprintf(`markdown text does not contain "@%s"; the client will not highlight or notify`, user),
+		})
+	}
+	return children, warnings
+}
+
+// findFirstMarkdown returns the first markdown component in document order,
+// looking through row and column containers.
+func findFirstMarkdown(children ComponentList) *MarkdownComponent {
+	for _, component := range children {
+		switch typed := component.(type) {
+		case *MarkdownComponent:
+			return typed
+		case *RowComponent:
+			if found := findFirstMarkdown(typed.Children); found != nil {
+				return found
+			}
+		case *ColumnComponent:
+			if found := findFirstMarkdown(typed.Children); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+// prependMention returns a copy of children whose first markdown component has
+// prefix prepended to its content, copying only the container path it touches.
+func prependMention(children ComponentList, prefix string) (ComponentList, bool) {
+	result := make(ComponentList, len(children))
+	for index, component := range children {
+		switch typed := component.(type) {
+		case *MarkdownComponent:
+			copied := *typed
+			copied.Content = prefix + copied.Content
+			result[index] = &copied
+			return result, true
+		case *RowComponent:
+			if nested, ok := prependMention(typed.Children, prefix); ok {
+				copied := *typed
+				copied.Children = nested
+				result[index] = &copied
+				return result, true
+			}
+		case *ColumnComponent:
+			if nested, ok := prependMention(typed.Children, prefix); ok {
+				copied := *typed
+				copied.Children = nested
+				result[index] = &copied
+				return result, true
+			}
+		}
+		result[index] = component
+	}
+	return result, false
 }
 
 // buildSendMessageBody renders message.body. An existing caller-provided array

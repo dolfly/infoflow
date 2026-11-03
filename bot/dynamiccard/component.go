@@ -14,6 +14,24 @@ const (
 	ComponentTypeRadioGroup = "radio_group"
 	ComponentTypeRow        = "row"
 	ComponentTypeColumn     = "column"
+	ComponentTypeActionBar  = "action_bar"
+)
+
+// Action bar item keys and their platform/title enums.
+const (
+	ActionKeyAITag    = "ai_tag"
+	ActionKeyTTS      = "tts"
+	ActionKeyVoteUp   = "vote_up"
+	ActionKeyVoteDown = "vote_down"
+	ActionKeyForward  = "forward"
+
+	ActionPlatformAll    = "all"
+	ActionPlatformPC     = "pc"
+	ActionPlatformMobile = "mobile"
+
+	ActionOpenTypeNavigation = "N"
+	ActionOpenTypeWebView    = "A"
+	ActionOpenTypeSidebar    = "S"
 )
 
 // Button action methods and enum values.
@@ -32,8 +50,8 @@ const (
 	DirectionColumn = "column"
 )
 
-// Component is one element of a dynamic-card body. Implementations are the
-// seven scheme=1 components plus RawComponent, which carries unknown or
+// Component is one element of a dynamic-card body or footer. Implementations
+// are the eight scheme=1 components plus RawComponent, which carries unknown or
 // id-less components verbatim.
 type Component interface {
 	json.Marshaler
@@ -112,6 +130,8 @@ func decodeComponent(raw json.RawMessage) (Component, error) {
 		component = &RowComponent{}
 	case ComponentTypeColumn:
 		component = &ColumnComponent{}
+	case ComponentTypeActionBar:
+		component = &ActionBarComponent{}
 	default:
 		component = &RawComponent{}
 	}
@@ -519,6 +539,99 @@ func (c *ColumnComponent) UnmarshalJSON(raw []byte) error {
 	*c = ColumnComponent(value)
 	c.Extra = extra
 	c.Type = ComponentTypeColumn
+	return nil
+}
+
+// ActionBarComponent is the client-rendered operation bar introduced by the
+// KU「AI 动态消息接入指南」v37. It is usually mounted under contents.footer and is
+// a pure declaration: the client owns icons, layout, display order (ai_tag ->
+// tts -> vote_up -> vote_down -> forward) and the vote state. The SDK validates
+// only the structural minimum (non-empty id, non-nil actions, ai_tag title) and
+// passes unknown keys and fields through.
+type ActionBarComponent struct {
+	Type    string                     `json:"type"`
+	ID      string                     `json:"id"`
+	Actions []ActionBarItem            `json:"actions"`
+	Extra   map[string]json.RawMessage `json:"-"`
+}
+
+// NewActionBar builds an action_bar component; id must be non-empty and is
+// reported back as element_id by footer_operation events.
+func NewActionBar(id string, actions ...ActionBarItem) *ActionBarComponent {
+	if actions == nil {
+		actions = []ActionBarItem{}
+	}
+	return &ActionBarComponent{Type: ComponentTypeActionBar, ID: id, Actions: actions}
+}
+
+// ComponentType implements Component.
+func (*ActionBarComponent) ComponentType() string { return ComponentTypeActionBar }
+
+func (c *ActionBarComponent) componentID() string { return c.ID }
+
+// MarshalJSON encodes the component with its fixed protocol type and flattened
+// extra.
+func (c ActionBarComponent) MarshalJSON() ([]byte, error) {
+	type alias ActionBarComponent
+	value := alias(c)
+	value.Type = ComponentTypeActionBar
+	return mergeExtra(value, c.Extra)
+}
+
+// UnmarshalJSON decodes the component and keeps unknown fields in Extra.
+func (c *ActionBarComponent) UnmarshalJSON(raw []byte) error {
+	type alias ActionBarComponent
+	var value alias
+	var extra map[string]json.RawMessage
+	if err := splitExtra(raw, &value, &extra, "type", "id", "actions"); err != nil {
+		return err
+	}
+	*c = ActionBarComponent(value)
+	c.Extra = extra
+	c.Type = ComponentTypeActionBar
+	return nil
+}
+
+// ActionBarItem is one operation of an ActionBarComponent. Key selects the
+// operation (ai_tag / tts / vote_up / vote_down / forward); an unknown key is
+// passed through unchanged so a newer platform key keeps working. Title is a
+// language map such as {"zh_cn":"有用","en_us":"Helpful"}. EventEnabled only
+// controls whether a vote click produces a footer_operation event; it does not
+// change clickability. Extra preserves unknown fields verbatim.
+type ActionBarItem struct {
+	Key          string            `json:"key"`
+	Platform     string            `json:"platform,omitempty"`
+	EventEnabled *bool             `json:"event_enabled,omitempty"`
+	BizExtra     string            `json:"biz_extra,omitempty"`
+	Title        map[string]string `json:"title,omitempty"`
+	Color        string            `json:"color,omitempty"`
+	URL          string            `json:"url,omitempty"`
+	OpenType     string            `json:"open_type,omitempty"`
+	Extra        map[string]any    `json:"-"`
+}
+
+// NewActionBarItem builds an action item with the given key and no other field.
+func NewActionBarItem(key string) ActionBarItem {
+	return ActionBarItem{Key: key}
+}
+
+// MarshalJSON encodes the known fields and flattens unknown extra fields.
+func (i ActionBarItem) MarshalJSON() ([]byte, error) {
+	type alias ActionBarItem
+	return mergeAnyExtra(alias(i), i.Extra)
+}
+
+// UnmarshalJSON decodes the known fields and keeps unknown fields in Extra.
+func (i *ActionBarItem) UnmarshalJSON(raw []byte) error {
+	type alias ActionBarItem
+	var value alias
+	var extra map[string]any
+	if err := splitAnyExtra(raw, &value, &extra,
+		"key", "platform", "event_enabled", "biz_extra", "title", "color", "url", "open_type"); err != nil {
+		return err
+	}
+	*i = ActionBarItem(value)
+	i.Extra = extra
 	return nil
 }
 

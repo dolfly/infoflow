@@ -22,10 +22,16 @@ const (
 	RecommendedMaxNesting = 3
 )
 
-// Warning codes returned by ValidateContent for advisory (P2) findings.
+// Warning codes returned by ValidateContent and Send for advisory (P1/P2)
+// findings. Warnings never block a request.
 const (
 	WarningTooManyComponents = "too_many_components"
 	WarningDeepNesting       = "deep_nesting"
+	// WarningAtMentionTextMissing reports that a mentioned uuapId has no
+	// "@<uuapId>" occurrence in the markdown text, so the client will not
+	// highlight it or send a notification. Set AtOptions.AutoMentionText to
+	// inject the missing mentions instead.
+	WarningAtMentionTextMissing = "at_mention_text_missing"
 )
 
 // Warning is an advisory validation finding. Warnings never block a request;
@@ -61,8 +67,14 @@ func ValidateContentWithOptions(content *DynamicCardContent, options ValidationO
 	}
 
 	stats := componentStats{}
-	if err := inspectComponents(content.Body.Children, 1, make(map[string]struct{}), &stats); err != nil {
+	ids := make(map[string]struct{})
+	if err := inspectComponents(content.Body.Children, 1, ids, &stats); err != nil {
 		return nil, err
+	}
+	if content.Footer != nil {
+		if err := inspectComponents(content.Footer.Children, 1, ids, &stats); err != nil {
+			return nil, err
+		}
 	}
 
 	raw, err := json.Marshal(content)
@@ -139,6 +151,10 @@ func inspectComponents(list ComponentList, level int, ids map[string]struct{}, s
 			children = typed.Children
 		case *ColumnComponent:
 			children = typed.Children
+		case *ActionBarComponent:
+			if err := validateActionBar(typed); err != nil {
+				return err
+			}
 		case *RawComponent:
 			if typed.Type == ComponentTypeMarkdown {
 				if rawContent, exists := typed.Extra["content"]; exists {
@@ -153,6 +169,30 @@ func inspectComponents(list ComponentList, level int, ids map[string]struct{}, s
 			if err := inspectComponents(children, level+1, ids, stats); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// validateActionBar enforces the structural minimum of an action_bar: a
+// non-empty id, a non-nil actions array, a non-empty key for every action and a
+// title for ai_tag. Unknown keys and unknown fields are intentionally accepted
+// so a newer platform operation keeps working.
+func validateActionBar(component *ActionBarComponent) error {
+	if strings.TrimSpace(component.ID) == "" {
+		return newValidationError("component.id", "action_bar id must not be empty")
+	}
+	if component.Actions == nil {
+		return newValidationError("component.actions", "action_bar actions must not be nil")
+	}
+	for index, action := range component.Actions {
+		field := fmt.Sprintf("component.actions[%d]", index)
+		key := strings.TrimSpace(action.Key)
+		if key == "" {
+			return newValidationError(field+".key", "must not be empty")
+		}
+		if key == ActionKeyAITag && len(action.Title) == 0 {
+			return newValidationError(field+".title", "ai_tag title is required")
 		}
 	}
 	return nil

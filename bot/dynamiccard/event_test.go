@@ -135,7 +135,7 @@ func TestNormalizeCardEventRejectsInvalidFrames(t *testing.T) {
 			"EventData": map[string]any{"card_id": "c", "current_msg_content": "x"}}, "EventData.current_msg_content"},
 		{"bad client context", map[string]any{"EventType": CardEventType,
 			"EventData": map[string]any{"card_id": "c", "action": map[string]any{
-				"extra": map[string]any{"client_context": []any{map[string]any{"a": 1}}},
+				"extra": map[string]any{"client_context": []any{map[string]any{"a": map[string]any{"b": 1}}}},
 			}}}, "EventData.action.extra.client_context"},
 	}
 	for _, testCase := range cases {
@@ -152,6 +152,86 @@ func TestNormalizeCardEventRejectsInvalidFrames(t *testing.T) {
 				t.Fatalf("error leaked payload data: %v", err)
 			}
 		})
+	}
+}
+
+// AB-05: a footer_operation vote keeps element_id, action.value and the original
+// client_context object array, including the numeric state.
+func TestNormalizeCardEventFooterOperation(t *testing.T) {
+	frame := `{
+	  "EventType": "INTERACTIVE_MSG_CARD_EVENT",
+	  "EventId": "evt_footer_1",
+	  "EventData": {
+	    "card_id": "card_ops_1",
+	    "element_id": "ai_ops",
+	    "action": {
+	      "type": "footer_operation",
+	      "value": "vote_up",
+	      "extra": {
+	        "client_context": [
+	          {"source_platform": "ios"},
+	          {"state": 1},
+	          {"biz_extra": "{\"biz_msg_id\":\"abc-123\"}"}
+	        ]
+	      }
+	    }
+	  }
+	}`
+	decoder := json.NewDecoder(strings.NewReader(frame))
+	decoder.UseNumber()
+	var payload map[string]any
+	if err := decoder.Decode(&payload); err != nil {
+		t.Fatalf("decode frame: %v", err)
+	}
+	event, err := NormalizeCardEvent(payload, []byte(frame))
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if event.ActionType != CardEventActionFooterOperation {
+		t.Fatalf("action type = %q", event.ActionType)
+	}
+	if event.ActionValue != "vote_up" {
+		t.Fatalf("action value = %q", event.ActionValue)
+	}
+	if event.ElementID != "ai_ops" {
+		t.Fatalf("element_id = %q", event.ElementID)
+	}
+	if event.EventID != "evt_footer_1" {
+		t.Fatalf("event id = %q", event.EventID)
+	}
+	if len(event.ClientContext) != 3 {
+		t.Fatalf("client context = %v", event.ClientContext)
+	}
+	if got := event.ClientContext[0]["source_platform"].Text; got != "ios" {
+		t.Fatalf("source_platform = %q", got)
+	}
+	if got := event.ClientContext[1]["state"].Text; got != "1" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := string(event.ClientContext[1]["state"].Raw); got != "1" {
+		t.Fatalf("state raw = %q", got)
+	}
+	if got := event.ClientContext[2]["biz_extra"].Text; got != `{"biz_msg_id":"abc-123"}` {
+		t.Fatalf("biz_extra = %q", got)
+	}
+}
+
+// A numeric client_context value round-trips through Raw without becoming a
+// quoted string.
+func TestClientContextValueKeepsNumericRaw(t *testing.T) {
+	var value ClientContextValue
+	if err := json.Unmarshal([]byte("1"), &value); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if value.Text != "1" || string(value.Raw) != "1" {
+		t.Fatalf("value = %+v", value)
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(encoded) != "1" {
+		t.Fatalf("encoded = %s, want number 1", encoded)
 	}
 }
 

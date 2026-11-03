@@ -54,7 +54,8 @@ type UpdateRequest struct {
 }
 
 // UpdateResult is the normalized successful update response. Sequence is the
-// new card version to reuse when a later stream is enabled; it is 0 together
+// new card version returned by the platform; it can be passed as the
+// enable.sequence of a subsequent stream on the same card. It is 0 together
 // with a WarningSequenceMissing warning when the platform omitted it.
 type UpdateResult struct {
 	CardID   string
@@ -125,7 +126,7 @@ func buildFullUpdate(request UpdateRequest) (updatePayload, []Warning, error) {
 	if len(request.CardContent.Body.Children) == 0 {
 		return updatePayload{}, nil, newValidationError("cardContent.body.children", "must not be empty")
 	}
-	content := DynamicCardContent{Scheme: SchemeV1, Body: request.CardContent.Body}
+	content := DynamicCardContent{Scheme: SchemeV1, Body: request.CardContent.Body, Footer: request.CardContent.Footer}
 	warnings, err := ValidateContent(&content)
 	if err != nil {
 		return updatePayload{}, nil, err
@@ -301,6 +302,11 @@ func checkElementAgainstBaseline(updates []map[string]any, current *DynamicCardC
 	index := make(map[string]baselineComponent)
 	if err := indexBaselineChildren(current.Body.Children, nil, index); err != nil {
 		return nil, err
+	}
+	if current.Footer != nil {
+		if err := indexBaselineChildren(current.Footer.Children, nil, index); err != nil {
+			return nil, err
+		}
 	}
 	updated := make(map[string]struct{}, len(updates))
 	var warnings []Warning
