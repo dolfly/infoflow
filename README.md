@@ -128,12 +128,40 @@ Webhook 模式不建 session：用 `client.Bot.Webhook.NewReceiver` 创建 recei
 | 文件上传与下载 | `client.Bot.IM.File.Upload` / `.GetURL` / `.Download` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot IM：文件（File API）」 |
 | 流式卡片、气泡工作卡片 | `client.Bot.IM.Message.NewStreamingCardSession` / `.RenderBubbleWorkflowCard` | [API_REFERENCE.md](docs/API_REFERENCE.md)「StreamingCardSession（推荐生命周期封装）」 |
 | 机器人日历与会议 | `client.Bot.Calendar.CreateEvent` / `client.Bot.Meeting.CallMeeting` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot Calendar / Meeting」 |
+| 发 AI 动态卡（单聊 / 群聊） | `client.Bot.IM.DynamicCard.Send` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
+| 更新 AI 动态卡（全量 / 组件级） | `client.Bot.IM.DynamicCard.Update` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
+| 流式动态卡会话（enable / append / finish） | `client.Bot.IM.DynamicCard.NewStream` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
+| Markdown 片段渲染（@ / 颜色 / 代码块 / 表格 / 引用 / 按钮组 / Agent 流） | `dynamiccard.Markdown` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Markdown 渲染助手」 |
+| 接收 AI 动态卡交互事件 | `client.Bot.Webhook.NewReceiver` + `client.Bot.Events.OnCardEvent` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
+| 回执 AI 动态卡交互事件（sync / async） | `client.Bot.IM.DynamicCard.Ack` / `.AckEvent` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」 |
 | 事件分发、实时接收 | `client.Bot.Events.On` / `client.Bot.Webhook.NewReceiver` / `client.Bot.WebSocket.NewSession` | [API_REFERENCE.md](docs/API_REFERENCE.md)「Bot Events：事件分发」 |
 
 用户身份能力（`client.User.*`、`client.UserAuthorization`）与机器人消息总结
 （`client.Bot.MessageSummary`）见 [API_REFERENCE.md](docs/API_REFERENCE.md)「User API」「Bot 消息总结」。
 
-本语言暂不支持：单聊 `file` 消息发送（本地拒绝）。实时侧不提供 HTTP 框架适配器、通用任意
+AI 动态卡（AI dynamic message，scheme `"1"`）通过 `client.Bot.IM.DynamicCard.Send`
+发送单聊 / 群聊动态消息，通过 `.Update` 全量或按组件更新已有卡片，通过
+`.NewStream` 建立 create → enable → append → finish 的流式会话（完整快照、
+同卡串行、`sequence` 只用响应值覆盖），并可经现有 Webhook 链路与
+`client.Bot.Events.OnCardEvent` 接收用户交互事件，再用 `.Ack` / `.AckEvent` 按
+`sync` / `async` 语义回执（4 秒 / 10 分钟窗口、可选 toast 与组件级 `card_update`）；
+`SendRequest.At` / `.Reply` 与 `StreamOptions.At` / `.Reply` 支持群聊结构化 @ 与引用回复
+（v37 语义：@ 默认写顶层 `message.body` 的 `{"type":"AT","atall":...,"atusers":[...]}`，
+与 `contents` 平级，正文需含 `@uuapId` 才会显示和通知，`AutoMentionText` 可自动补齐；
+`AtAgentIDs` 已废弃且不再产生 wire，`Transport` 默认 `body`、`header` 为 legacy opt-in；
+引用回复写 `message.header.extra.reply`，只在首次 send 生效），
+`StreamOptions.Raw` 复用发送的 raw 逃生口；卡片模型提供 `action_bar` 操作栏
+（`ActionBarComponent` / `ActionBarItem`）与顶层 `contents.footer` 区域，赞踩事件以
+`footer_operation` 回传 `element_id` / `action.value` / 原始 `client_context`；
+`dynamiccard.Markdown` 提供 @、颜色、代码块、
+表格、引用、按钮组和 `agent-flow-stream` 的纯字符串渲染助手；同时提供内容与组件模型、
+`DecodeResponse` 响应判定、
+`DynamicCardError` 错误模型、`ValidateContent` 本地预检和 19 位 `ID` 类型。详见
+[API_REFERENCE.md](docs/API_REFERENCE.md)「Bot 动态卡」。
+
+本语言暂不支持：单聊 `file` 消息发送（本地拒绝）；动态卡 `action_bar` 的渲染与赞踩状态
+由客户端固定，SDK 只做声明与事件解析（老客户端的兼容话术不在 SDK 处理范围）。
+实时侧不提供 HTTP 框架适配器、通用任意
 路由 client、内置 logger，也不自动恢复回调模式。
 
 ## 常见问题

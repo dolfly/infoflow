@@ -2,15 +2,9 @@ package auth
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
-	"encoding/json"
-	"strings"
 	"sync"
 	"time"
 
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/envelope"
-	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/sdkerrors"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/internal/transport"
 )
 
@@ -70,27 +64,9 @@ type tokenData struct {
 }
 
 func (m *TokenManager) fetch(ctx context.Context, now time.Time) (string, time.Time, error) {
-	digest := md5.Sum([]byte(m.appSecret))
-	raw, err := m.transport.PostJSON(ctx, "/auth/app_access_token", tokenRequest{
-		AppKey:    m.appKey,
-		AppSecret: strings.ToLower(hex.EncodeToString(digest[:])),
-	}, "")
+	token, expiresIn, err := FetchAppAccessToken(ctx, m.transport, m.appKey, m.appSecret, nil)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	env, err := envelope.Decode(raw)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if env.Code != "ok" {
-		return "", time.Time{}, sdkerrors.NewAuth(env.Code, env.Message, raw)
-	}
-	var data tokenData
-	if err := json.Unmarshal(env.Data, &data); err != nil {
-		return "", time.Time{}, sdkerrors.NewMalformed("authentication data is invalid", raw, err)
-	}
-	if strings.TrimSpace(data.AppAccessToken) == "" || data.Expire <= 0 {
-		return "", time.Time{}, sdkerrors.NewMalformed("authentication data is incomplete", raw, nil)
-	}
-	return data.AppAccessToken, now.Add(time.Duration(data.Expire) * time.Second), nil
+	return token, now.Add(expiresIn), nil
 }

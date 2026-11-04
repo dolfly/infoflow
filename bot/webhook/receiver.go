@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/dynamiccard"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/events"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 )
@@ -28,6 +29,8 @@ import (
 const (
 	defaultMaxBodySize    = 20 << 20
 	defaultDedupeCapacity = 1000
+	// cardEventDedupeTTL is the contract window for one card_id + EventId.
+	cardEventDedupeTTL = 10 * time.Minute
 )
 
 var (
@@ -207,22 +210,39 @@ func (r *Receiver) handleForm(ctx context.Context, request Request) Response {
 		return r.handleChallenge(ctx, form, request.Query, challenge)
 	}
 	messageJSON := form.Get("messageJson")
-	if messageJSON == "" {
-		return Response{Status: http.StatusBadRequest, Body: "missing echostr or messageJson"}
+	var encrypt string
+	switch {
+	case messageJSON != "":
+		var envelope struct {
+			Encrypt *string `json:"Encrypt"`
+		}
+		if err := json.Unmarshal([]byte(messageJSON), &envelope); err != nil {
+			return Response{Status: http.StatusBadRequest, Body: "invalid messageJson"}
+		}
+		if envelope.Encrypt == nil {
+			return Response{Status: http.StatusBadRequest, Body: "missing Encrypt field"}
+		}
+		encrypt = *envelope.Encrypt
+	case form.Get("message") != "":
+		envelope, err := decodeSimpleXML([]byte(form.Get("message")))
+		if err != nil {
+			return Response{Status: http.StatusBadRequest, Body: "invalid message"}
+		}
+		value, ok := envelope["Encrypt"]
+		if !ok {
+			value, ok = envelope["encrypt"]
+		}
+		if !ok {
+			return Response{Status: http.StatusBadRequest, Body: "missing Encrypt field"}
+		}
+		encrypt, _ = value.(string)
+	default:
+		return Response{Status: http.StatusBadRequest, Body: "missing echostr, messageJson or message"}
 	}
-	var envelope struct {
-		Encrypt *string `json:"Encrypt"`
-	}
-	if err := json.Unmarshal([]byte(messageJSON), &envelope); err != nil {
-		return Response{Status: http.StatusBadRequest, Body: "invalid messageJson"}
-	}
-	if envelope.Encrypt == nil {
-		return Response{Status: http.StatusBadRequest, Body: "missing Encrypt field"}
-	}
-	if *envelope.Encrypt == "" {
+	if encrypt == "" {
 		return Response{Status: http.StatusBadRequest, Body: "empty content"}
 	}
-	plaintext, decryptResponse := r.decrypt(ctx, *envelope.Encrypt)
+	plaintext, decryptResponse := r.decrypt(ctx, encrypt)
 	if decryptResponse != nil {
 		return *decryptResponse
 	}
@@ -353,10 +373,13 @@ func (r *Receiver) decryptFailure(ctx context.Context) {
 }
 
 func (r *Receiver) dispatch(ctx context.Context, payload map[string]any, raw []byte) Response {
+	if dynamiccard.IsCardEvent(payload) {
+		return r.dispatchCardEvent(ctx, payload, raw)
+	}
 	key := r.dedupeKey(payload)
 	var finishClaim func(bool)
 	if key != "" {
-		duplicate, finish, available := r.claim(ctx, key)
+		duplicate, finish, available := r.claim(ctx, key, r.dedupeTTL)
 		if duplicate {
 			return Response{Status: http.StatusOK, Body: "success"}
 		}
@@ -381,6 +404,61 @@ func (r *Receiver) dispatch(ctx context.Context, payload map[string]any, raw []b
 		return r.dispatchRejected(ctx, "callback_rejected")
 	}
 	return Response{Status: http.StatusOK, Body: "success"}
+}
+
+// dispatchCardEvent validates, deduplicates and asynchronously dispatches one
+// interactive card event. It always returns 200 for a well-formed frame (even a
+// duplicate) before business handlers run; an invalid frame is discarded with
+// an error report and no payload logging.
+func (r *Receiver) dispatchCardEvent(ctx context.Context, payload map[string]any, raw []byte) Response {
+	event, err := dynamiccard.NormalizeCardEvent(payload, raw)
+	if err != nil {
+		r.cardEventDiscarded(ctx)
+		return Response{Status: http.StatusOK, Body: "success"}
+	}
+	key := event.CardID + ":" + event.EventID
+	duplicate, finish, available := r.claim(ctx, key, cardEventDedupeTTL)
+	if duplicate {
+		return Response{Status: http.StatusOK, Body: "success"}
+	}
+	if !available {
+		return r.dispatchRejected(ctx, "dedupe_admission_unavailable")
+	}
+	dispatchContext := realtime.DetachedContext(ctx)
+	accepted := r.submitCardEvent(func() {
+		r.dispatchAccepted(dispatchContext, payload, raw)
+	})
+	if finish != nil {
+		finish(accepted)
+	}
+	if !accepted {
+		return r.dispatchRejected(ctx, "callback_rejected")
+	}
+	return Response{Status: http.StatusOK, Body: "success"}
+}
+
+// submitCardEvent never blocks the HTTP response on the default inline
+// executor: that executor runs accepted work synchronously, so card events are
+// handed to a goroutine. An injected executor keeps control of scheduling.
+func (r *Receiver) submitCardEvent(task func()) bool {
+	if _, inline := r.executor.(inlineExecutor); inline {
+		go func() {
+			defer func() { _ = recover() }()
+			task()
+		}()
+		return true
+	}
+	return submitSafely(r.executor, task)
+}
+
+func (r *Receiver) cardEventDiscarded(ctx context.Context) {
+	runtimeError := realtime.RuntimeError{Component: "webhook", Operation: "dispatch", Category: "invalid_card_event"}
+	realtime.Report(r.onError, runtimeError)
+	realtime.Emit(r.observer, realtime.Diagnostic{
+		Level: "warn", Event: "webhook.card_event.discarded", Component: "webhook",
+		Operation: "dispatch", Result: "failure", ErrorType: "invalid_card_event",
+		RequestID: realtime.RequestID(ctx), Timestamp: r.now(),
+	})
 }
 
 func submitSafely(executor CallbackExecutor, task func()) (accepted bool) {
@@ -419,7 +497,7 @@ func (r *Receiver) dispatchAccepted(ctx context.Context, payload map[string]any,
 // executor or user handler under the registry lock. A waiter retries if the
 // first submission is rejected, so no request receives a false duplicate
 // success and rejected work never consumes the key.
-func (r *Receiver) claim(ctx context.Context, key string) (duplicate bool, finish func(bool), available bool) {
+func (r *Receiver) claim(ctx context.Context, key string, ttl time.Duration) (duplicate bool, finish func(bool), available bool) {
 	for {
 		now := r.now()
 		r.dedupeMu.Lock()
@@ -472,7 +550,7 @@ func (r *Receiver) claim(ctx context.Context, key string) (duplicate bool, finis
 						now := r.now()
 						entry.pending = nil
 						entry.createdAt = now
-						entry.expiresAt = now.Add(r.dedupeTTL)
+						entry.expiresAt = now.Add(ttl)
 						r.dedupe[key] = entry
 					} else {
 						delete(r.dedupe, key)

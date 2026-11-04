@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/dynamiccard"
 	"icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk/bot/internal/realtime"
 )
 
@@ -325,7 +326,7 @@ var knownGroupEventRoutes = map[string]struct{}{
 var knownEventRoutes = map[string]struct{}{
 	"event.auth_success": {}, "event.auth_rejected": {},
 	"event.interaction_submit": {}, "event.message_summary_result": {},
-	"event.important_msg_summary_result": {},
+	"event.important_msg_summary_result": {}, "event.interactive_msg_card_event": {},
 }
 
 func diagnosticMessageType(messageType string) string {
@@ -421,6 +422,13 @@ type frameClassification struct {
 func classify(payload map[string]any) frameClassification {
 	rawEventType, _ := firstString(payload, "eventtype", "eventType", "EventType")
 	triggerType, _ := firstString(payload, "triggertype", "triggerType", "TriggerType")
+
+	// Interactive card events use an exact, case-sensitive outer EventType. The
+	// branch must precede the group/private message branches so a card event that
+	// also carries a group id is never rerouted as a group event.
+	if rawEventType == dynamiccard.CardEventType {
+		return namespaceClassification("interactive_msg_card_event", rawEventType, triggerType)
+	}
 
 	if strings.EqualFold(rawEventType, "TRIGGER") {
 		if taskContext, ok := payload["taskContext"].(map[string]any); ok {

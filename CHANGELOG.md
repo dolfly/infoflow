@@ -2,6 +2,212 @@
 
 ## Unreleased
 
+- Align the dynamic-card public model with KU「AI 动态消息接入指南」v37
+  (2026-11-03). **Behavior changes for @ only:**
+  `AtOptions.AtAll` / `AtUserIDs` are renamed to `All` / `Users`, the default
+  `Transport` is `body` (the `header` write of `message.header.extra.at` is now
+  an explicit legacy opt-in and is no longer emitted by default), and the body
+  AT node is written as the top-level `message.body =
+  [{"type":"AT","atall":<bool>,"atusers":[...]}]`, a sibling of `contents`.
+  The old `atuserids` / `atagentids` body keys are gone: the platform accepted
+  them with HTTP 200 but clients showed no AT, so a markdown `@<uuapId>` must
+  also appear in the text (`AutoMentionText` injects missing mentions;
+  otherwise `CardRef.Warnings` carries `at_mention_text_missing`).
+  `atall` and `atusers` are independent and may be emitted together, matching
+  the v37 §8.3 example `{"type":"AT","atall":true,"atusers":["a","b"]}`
+  (@all plus named members).
+  `AtAgentIDs` is kept only as a deprecated field and never reaches the wire;
+  `transport: "both"` is rejected locally. Add `ActionBarComponent` /
+  `ActionBarItem` (`action_bar`, keys `ai_tag` / `tts` / `vote_up` / `vote_down`
+  / `forward`, unknown keys and fields pass through) and the top-level
+  `contents.footer` region (`Footer` / `NewFooter`, structurally identical to
+  `body`, carried by send and by a full update). Card events now expose
+  `CardEventActionFooterOperation` with `element_id` = action_bar id,
+  `action.value` = operation key and the original `client_context` object
+  array (`source_platform`, numeric `state` 1/0, `biz_extra`) preserved through
+  `ClientContextValue.Raw`. `UpdateResult.Sequence` is documented as usable as
+  the `enable.sequence` of a subsequent stream and `AckResult.Sequence` stays
+  nullable (only when a `card_update` was applied). No new dependencies.
+
+- Add the AI dynamic-card (scheme `1`) contract foundation as the new public
+  package `bot/dynamiccard`: the eight-component content model (`markdown`,
+  `text`, `button`, `input`, `radio_group`, `row`, `column`) with a
+  `RawComponent` passthrough and per-component `Extra` flat passthrough (known
+  fields win), `NewContent`/`DynamicCardContent`, the three-layer response
+  decision (`DecodeResponse`, `CardResponse`), the unified `DynamicCardError`
+  with 12 categories, 8 business codes and 14 HTTP statuses, the local P0/P1
+  prechecks (`ValidateContent`, 63,000 UTF-8 bytes, JSON depth 14, advisory
+  warnings only), and the lossless `ID` type that stores 19-digit identifiers
+  as `int64` and always serializes them as JSON strings. Additive: no existing
+  client method, type, wire field or JSON field name changes. The client-scoped
+  dynamic-card capability is delivered by the bullets below.
+
+- Add `client.Bot.IM.DynamicCard.Send` for AI dynamic messages
+  (`POST /app/message/sendUnifiedMsg`, qyopenapi profile). Exactly one of
+  `ToUser` / `GroupID` must be non-blank and the SDK derives
+  `message.header.toType` / `message.header.toId` from it; `SessionID` is
+  passed through verbatim to `message.header.extra.sessionId` and is omitted
+  when empty; `msgType=INTERACTIVE`, `role=robot` and `contents.scheme="1"` are
+  fixed. `SendRequest.Raw` only supplements fields the SDK did not set
+  (known fields win at every level, and `header.toId` is fully SDK-derived, so
+  raw cannot inject the other target type). Local target/content validation,
+  including the 63,000-byte limit, fails with a `validation`
+  `DynamicCardError` without sending. The result `CardRef` exposes `CardID`,
+  `Secret`, `MsgKey`, `MsgSeqID`, `MessageID` and `CTime` as strings so a
+  19-digit `msgkey` keeps every digit; `Secret` is sensitive and must never be
+  logged. Sends are never retried automatically, including for `6001`/`9001`.
+  The dynamic-card transport resolves the qyopenapi base itself: the
+  `INFOFLOW_DYNAMIC_CARD_BASE_URL` environment variable overrides the
+  production default, and `Config.BaseURL` is not reused. Additive: no
+  existing method, type, wire field or JSON field name changes.
+
+- Add `client.Bot.IM.DynamicCard.NewStream` for a first-class streaming card
+  session (`create -> enable -> append x N -> finish`, qyopenapi profile).
+  `NewStream(ctx, StreamOptions)` reuses `Send` to create a card whose only
+  component is the markdown skeleton `{type,id,content}` (`ElementID` defaults
+  to `desc`) and returns a `*DynamicCardStream` in `created` with
+  `Sequence=1`; it never enables automatically. `Enable` posts
+  `modifyStreaming` with `action=enable` and one or more markdown
+  `streaming_elements`; `Append` posts a complete snapshot to
+  `streaming/append`; `AppendDelta` concatenates at the Unicode string level
+  (an empty delta sends nothing) and keeps one snapshot shared with `Append`;
+  `Finish` posts `action=finish` with a children-only body that never carries
+  `scheme`, sets any `agent-flow-stream` status to `completed` (also inside a
+  JSON skeleton in markdown content and in the markdown fence header, where only
+  the first `status="..."` value becomes `completed` and every other byte is
+  preserved), waits `DelayMs` when set, and is
+  idempotent once finished. Mutations serialize per `card_id` while different
+  cards run in parallel; appends inside the default 1000ms throttle window
+  (use `Int(0)` to disable) coalesce to the newest snapshot and every waiting
+  caller completes with the covering request's result; appends are rejected
+  locally once finish starts. `sequence` is only ever taken from a successful
+  response (a missing value is a protocol/server failure and moves the session
+  to `failed`); `1009` adopts `current_sequence` and returns
+  `sequence_conflict` with `RequestSequence`/`CurrentSequence`/
+  `CurrentContent` without replay; `6001` retries once after a fixed 1000ms
+  backoff with the newest snapshot and an unchanged sequence, then returns
+  `rate_limited`; `1010` maps repeat enable / append-before-enable to `failed`
+  and an in-stream conflict to `expired`; 60 minutes after create (`StreamLifetime`)
+  `State()` reports `expired` and append/finish fail locally; `1001`/`3003`/`401`
+  move the session to `failed` while `9001`/5xx keep it unchanged. Additive: the
+  legacy `StreamingCardSession` and every existing route, method and wire field
+  are unchanged.
+
+- Add structured @ and quoted-reply support to dynamic-card sends. Both
+  `SendRequest` and `StreamOptions` accept `At *AtOptions` (`All`, `Users`,
+  `Transport`, `AutoMentionText`) and `Reply *ReplyOptions`
+  (`MessageID`, `Digest`, `SenderName`), emitted as the top-level `message.body`
+  AT node and/or `message.header.extra.reply` of the first `sendUnifiedMsg`.
+  The default body form is
+  `{"type":"AT","atall":...,"atusers":[...]}`: an empty user list is omitted and
+  `atall` is always emitted (`All=true` without users emits only
+  `{"type":"AT","atall":true}`; `All=true` with users emits both fields).
+  `Transport` is `body` (default) or the legacy
+  `header`; a blank user id and an unknown transport fail local
+  `validation` without a request. `MessageID` is always sent as a string so a
+  19-digit id keeps every digit;
+  `FormatReplyMessageID` converts a numeric id and rejects negative or
+  IEEE-754-unsafe values. `reply.digest` / `reply.senderName` are omitted when
+  empty. `StreamOptions.Raw` exposes the same escape hatch as `SendRequest.Raw`
+  for the card-creating send. When `sessionId`, `at` and `reply` coexist all
+  three are preserved; raw can only supplement unknown fields and never
+  overrides the typed values or fixed header fields. Without `at`/`reply` the
+  request body is unchanged. At/Reply only affect the first send; later
+  enable/append/finish/update cannot change the message header.
+
+- Write the AT declaration into the top-level `message.body` at the same level
+  as `contents`. An existing caller-provided array under `raw.message.body` is
+  preserved and the SDK AT node is appended after it; a non-array value there is
+  a local `validation` failure when an AT node must be written. Without `At` no
+  `message.body` field is written.
+
+- Fix `CardRef.MessageID` parsing. It now reads
+  `data.data.partial.data.messageid` first, then `data.data.messageid` /
+  `message_id`, then `partial.data.msgid` / `msg_id`, and only then falls back
+  to `partial.msgkey` (rendered as its decimal string). `MsgSeqID` and `CTime`
+  also prefer `partial.data.*`. Null or absent values are skipped instead of
+  becoming `""`, `"null"` or `"<nil>"` text.
+
+- Add `bot/dynamiccard.Markdown`, a pure string-rendering helper for the
+  dynamic-card markdown syntax (`var Markdown = MarkdownHelper{}`):
+  `AtUser` / `AtAgent` / `AtAll`, `Color`, `Link`, `Image`, `Divider`,
+  `CodeBlock`, `Table`, `ReplyQuote`, `ButtonGroup`, `AgentFlowStream` and
+  `Join`. Every helper returns `(string, error)` and invalid arguments fail with
+  the existing `validation` `DynamicCardError`. Output bytes match the
+  cross-language markdown spec, including adaptive code fences, escaped reply
+  attributes, the closed colour set and the `:::reasoning` / `:::tool`
+  `agent-flow-stream` blocks; `AgentFlowStream` builds the same fenced structure
+  that `Finish` marks completed.
+
+
+- Add `client.Bot.IM.DynamicCard.Update` for the AI dynamic-card update route
+  (`POST /interactive/message/update`, qyopenapi profile). `UpdateType` is a
+  discriminated input: `full` requires `CardContent` and forbids `Updates`;
+  `element` requires complete components carrying `type` + `id`, a globally
+  unique id set within the request and no ancestor/descendant pair, and forbids
+  `CardContent`. Neither mode can produce a `sequence` field. Local validation
+  covers structure and request-internal rules; the optional `CurrentContent`
+  baseline additionally checks target existence, unchanged component type,
+  cross-level ancestor/descendant conflicts and container-children
+  completeness (a row/column replacement that drops baseline children yields a
+  non-blocking `container_children_missing` warning). A successful result
+  exposes `CardID` (falling back to the request value), `Sequence` (with a
+  `sequence_missing` warning when the platform omits it), `Message`, `Warnings`
+  and `Raw`. A `1010` response is classified `stream_state`, its message
+  contains `请先 finish 流式消息`, and `CurrentSequence`/`CurrentContent` are
+  populated when present. `1001` maps to `validation`, `3003` to `ownership`,
+  and updates are never retried automatically. Additive: no existing method,
+  type, wire field or JSON field name changes.
+
+- Add `client.Bot.IM.DynamicCard.Ack` for interactive card-event ACKs
+  (`POST /interactive/message/card_event_ack`, qyopenapi profile), plus the
+  `CardEvent` shortcut `AckEvent` (it reads only `CardID` / `EventID` and never
+  derives a `card_update`). The payload is
+  `{card_id, event_id, ack_data:{code, mode, toast?, card_update?}}`;
+  `sync` may carry a toast and a `card_update`, while `async` requires
+  `code=0`, forbids `card_update` and only signals acceptance. `CardUpdate`
+  mirrors the update request without `card_id`/`sequence` (its JSON encoding
+  cannot emit either field): `full` needs a scheme `"1"` content and no
+  `updates`, `element` needs complete components with `type` + `id`, unique ids
+  and no ancestor/descendant pair. The local validation matrix (blank ids,
+  missing/invalid mode, non-zero code with async or without toast or with a
+  `card_update`, async with `card_update`, empty toast content, invalid toast
+  level, mismatched `update_type`, `element` items missing `type`/`id`) returns
+  `validation` without sending a request. The 4 second window is measured from
+  `AckRequest.ReceivedAt`: a late `sync` ACK is still sent with the
+  `ack_window_exceeded_toast_suppressed` warning, a late `async` ACK is sent by
+  default (the platform answers `1011`) unless `StrictWindow` is set, and an
+  event older than 10 minutes is rejected locally as `ack_expired`.
+  `AckResult` normalizes `Accepted`, `AlreadyProcessed` (the platform's
+  `ack already processed` is a success), `CardID`, `EventID`, `Sequence`,
+  `Message`, `Mode`, `AgeMs`, `ProceedWithBusiness` (true only for an accepted
+  async ACK), `Warnings` and `Raw`. `1001` maps to `validation`, `1010` to
+  `stream_state` without `current_*` fields, `1011` to `ack_expired`, `3003` to
+  `ownership`, `9001` to `server`, `401` to `auth` and a gateway string code to
+  `gateway`. ACKs are never retried. Additive: no existing method, type, route
+  or wire field changes.
+
+- Receive interactive card events through the existing Webhook receiver. An
+  encrypted `messageJson` envelope or the new `message` XML fallback is
+  decrypted (AES-128-ECB / PKCS5; the key is the URL-safe Base64 decoding of
+  `EncodingAESKey + "=="`) and parsed as JSON with an XML fallback. A frame
+  whose `EventType` is exactly `INTERACTIVE_MSG_CARD_EVENT` is normalized into
+  `dynamiccard.CardEvent` (19-digit `msg_sbasemsgid`, `chat_id` and `from_id`
+  are carried as strings; `client_context` keeps its string-or-string-array
+  shape), deduplicated on `card_id + ":" + EventId` for 10 minutes, and
+  dispatched on the `event.interactive_msg_card_event` route (`event.*` and `*`
+  included) through the new `Dispatcher.OnCardEvent`. The receiver returns HTTP
+  200 `success` after decryption/parsing/dedupe and before business handlers
+  run: with the default executor card-event work is handed to a goroutine, so
+  the response never blocks on a handler, while an injected
+  `CallbackExecutor` keeps control of scheduling. An invalid frame (`EventData`
+  or `card_id` missing, malformed content) is discarded with an error report
+  and still returns 200; a duplicate returns 200 without a second dispatch.
+  The response is not an ACK and never calls the event-center ACK; event
+  bodies, ciphertext, tokens and `encodingAesKey` are never logged.
+  `CardEventAck` is delivered by the separate `Ack` bullet above it. Additive:
+  no existing method, route or wire field changes.
+
 - Fix `im.FileService.Upload` BOS objectKey safety. When `ObjectKey` is blank
   the SDK now generates a pure-ASCII `sdk-uploads/{yyyyMMdd}/{uuid}{ext}` key
   instead of letting the platform fall back to `FileName`; a non-ASCII file
