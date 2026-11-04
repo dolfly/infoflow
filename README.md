@@ -1,8 +1,8 @@
 SDK: icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk
 语言: Go 1.25 或更高
-当前版本: v0.1.1
-最后核对: 2026-09-21
-安装: go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.1.1
+当前版本: v0.2.0
+最后核对: 2026-11-04
+安装: go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.2.0
 环境变量: GOPROXY / GOPRIVATE
 
 # InfoFlow Go SDK
@@ -24,10 +24,10 @@ Go 1.25 或更高版本（`go.mod` 声明 `go 1.25`）；能访问 `icode.baidu.
 go env -w GOPROXY=https://goproxy.baidu-int.com
 go env -w GOPRIVATE=*.baidu.com
 
-go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.1.1
+go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.2.0
 ```
 
-也可以在 `go.mod` 里写 `require icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk v0.1.1` 再执行
+也可以在 `go.mod` 里写 `require icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk v0.2.0` 再执行
 `go mod tidy`，让工具链解析。
 
 `goproxy.baidu-int.com` 只代理和缓存第三方依赖；`icode.baidu.com` 上的模块按 iCode 的 Go meta
@@ -62,8 +62,8 @@ func main() {
 
 | 渠道 | 版本形式 | 安装命令 | 说明 |
 |-|-|-|-|
-| 正式版 | `v0.1.1` | `go get <module>@v0.1.1` | 当前正式版；`@latest` 会解析到它 |
-| Beta | `v0.1.1-beta.1`（形态示例） | `go get <module>@v0.1.1-beta.1` | 必须显式指定；存在正式版 tag 时 `@latest` 不会选中 |
+| 正式版 | `v0.2.0` | `go get <module>@v0.2.0` | 当前正式版；`@latest` 会解析到它 |
+| Beta | `v0.2.1-beta.1`（形态示例） | `go get <module>@v0.2.1-beta.1` | 必须显式指定；存在正式版 tag 时 `@latest` 不会选中 |
 
 tag 不可重写，修复须发新版本；主版本 `v2` 起 module path 必须带 `/v2` 后缀，渠道规则见 [docs/RELEASE.md](docs/RELEASE.md)。
 

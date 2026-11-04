@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 - 2026-11-04
 
 - Align the dynamic-card public model with KU「AI 动态消息接入指南」v37
   (2026-11-03). **Behavior changes for @ only:**
