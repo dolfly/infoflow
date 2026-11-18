@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -28,6 +29,11 @@ import (
 )
 
 const defaultNewModulePath = "github.com/dolfly/infoflow"
+
+// defaultExcludes removes iCode-only material from the GitHub mirror: internal
+// release docs, the internal Go proxy environment, the internal CI config, the
+// agent/review guide, and worker evidence. They stay in the iCode trunk.
+const defaultExcludes = "docs/internal,go.env,ci.yml,.claude,.sdk-factory,.sdk-release,.sdk-test"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -45,8 +51,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	branch := fs.String("branch", "main", "remote branch to publish")
 	protocFlag := fs.String("protoc", "protoc", "protoc executable (protobuf compiler)")
 	protocGenGoFlag := fs.String("protoc-gen-go", "protoc-gen-go", "protoc-gen-go plugin executable")
+	excludeFlag := fs.String("exclude", defaultExcludes, "comma-separated paths kept out of the mirror")
 	push := fs.Bool("push", false, "commit the rewrite and push it to the remote")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	excludes, err := parseExcludes(*excludeFlag)
+	if err != nil {
 		return err
 	}
 
@@ -111,6 +123,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if len(changed) == 0 {
 		return fmt.Errorf("no tracked file references %s at %s", oldModule, *from)
 	}
+	removed, err := removeExcluded(worktree, excludes)
+	if err != nil {
+		return err
+	}
+	changed = filterChanged(changed, excludes)
 	if err := regenerateBindings(ctx, worktree, *newModule, protocPath, pluginPath); err != nil {
 		return err
 	}
@@ -128,6 +145,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "rewrote %d file(s) from %s to %s in a throwaway worktree\n", len(changed), oldModule, *newModule)
 	for _, file := range changed {
 		fmt.Fprintf(stdout, "  %s\n", file)
+	}
+	if len(removed) > 0 {
+		fmt.Fprintf(stdout, "removed %d internal path(s) from the mirror: %s\n", len(removed), strings.Join(removed, ", "))
 	}
 
 	if !*push {
@@ -147,6 +167,67 @@ func run(args []string, stdout, stderr io.Writer) error {
 	head, _ := gitOutput(worktree, "rev-parse", "HEAD")
 	fmt.Fprintf(stdout, "pushed %s to %s/%s\n", strings.TrimSpace(head), *remote, *branch)
 	return nil
+}
+
+// parseExcludes splits a comma-separated path list and rejects paths that
+// could escape the throwaway worktree.
+func parseExcludes(spec string) ([]string, error) {
+	var excludes []string
+	for _, raw := range strings.Split(spec, ",") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if filepath.IsAbs(trimmed) {
+			return nil, fmt.Errorf("invalid exclude path %q: must be relative", trimmed)
+		}
+		cleaned := path.Clean(filepath.ToSlash(trimmed))
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return nil, fmt.Errorf("invalid exclude path %q: must stay inside the worktree", trimmed)
+		}
+		excludes = append(excludes, cleaned)
+	}
+	return excludes, nil
+}
+
+// removeExcluded deletes internal-only paths from the worktree. Missing paths
+// are ignored so the same default list works across revisions.
+func removeExcluded(dir string, excludes []string) ([]string, error) {
+	var removed []string
+	for _, rel := range excludes {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if _, err := os.Stat(full); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", rel, err)
+		}
+		if err := os.RemoveAll(full); err != nil {
+			return nil, fmt.Errorf("remove %s: %w", rel, err)
+		}
+		removed = append(removed, rel)
+	}
+	sort.Strings(removed)
+	return removed, nil
+}
+
+// filterChanged drops rewritten files that were then removed from the mirror.
+func filterChanged(changed, excludes []string) []string {
+	var kept []string
+	for _, rel := range changed {
+		if !isExcluded(rel, excludes) {
+			kept = append(kept, rel)
+		}
+	}
+	return kept
+}
+
+func isExcluded(rel string, excludes []string) bool {
+	for _, exclude := range excludes {
+		if rel == exclude || strings.HasPrefix(rel, exclude+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // parseModulePath returns the module path declared by go.mod.

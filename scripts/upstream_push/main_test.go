@@ -252,6 +252,121 @@ func TestDefaultNewModulePath(t *testing.T) {
 	}
 }
 
+func TestParseExcludes(t *testing.T) {
+	got, err := parseExcludes("docs/internal, go.env ,ci.yml,,.claude")
+	if err != nil {
+		t.Fatalf("parseExcludes: %v", err)
+	}
+	want := []string{"docs/internal", "go.env", "ci.yml", ".claude"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseExcludes = %v, want %v", got, want)
+	}
+}
+
+func TestParseExcludesRejectsUnsafePaths(t *testing.T) {
+	for _, spec := range []string{"../outside", "/abs/path", ".", "docs/../../escape"} {
+		t.Run(spec, func(t *testing.T) {
+			if _, err := parseExcludes(spec); err == nil {
+				t.Fatalf("parseExcludes accepted unsafe path %q", spec)
+			}
+		})
+	}
+}
+
+func TestRemoveExcludedRemovesFilesAndDirectories(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "docs/internal/RELEASE.md", "internal\n")
+	writeFile(t, dir, "docs/keep.md", "public\n")
+	writeFile(t, dir, "go.env", "GOPROXY=internal\n")
+
+	removed, err := removeExcluded(dir, []string{"docs/internal", "go.env"})
+	if err != nil {
+		t.Fatalf("removeExcluded: %v", err)
+	}
+	want := []string{"docs/internal", "go.env"}
+	if !reflect.DeepEqual(removed, want) {
+		t.Fatalf("removeExcluded removed %v, want %v", removed, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "internal")); !os.IsNotExist(err) {
+		t.Fatalf("docs/internal still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go.env")); !os.IsNotExist(err) {
+		t.Fatalf("go.env still exists: %v", err)
+	}
+	if got := readFile(t, dir, "docs/keep.md"); got != "public\n" {
+		t.Fatalf("unrelated file changed: %q", got)
+	}
+}
+
+func TestRemoveExcludedIgnoresMissingPaths(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "keep.md", "public\n")
+
+	removed, err := removeExcluded(dir, []string{"docs/internal", "go.env"})
+	if err != nil {
+		t.Fatalf("removeExcluded: %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removeExcluded reported removals for missing paths: %v", removed)
+	}
+}
+
+func TestDefaultExcludesCoverInternalMaterial(t *testing.T) {
+	got, err := parseExcludes(defaultExcludes)
+	if err != nil {
+		t.Fatalf("parseExcludes(defaultExcludes): %v", err)
+	}
+	for _, want := range []string{
+		"docs/internal",
+		"go.env",
+		"ci.yml",
+		".claude",
+		".sdk-factory",
+		".sdk-release",
+		".sdk-test",
+	} {
+		found := false
+		for _, exclude := range got {
+			if exclude == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("defaultExcludes missing %q: %v", want, got)
+		}
+	}
+}
+
+func TestRemovedPathsAreNotScannedForStaleReferences(t *testing.T) {
+	dir := newGitRepo(t)
+	writeFile(t, dir, "docs/internal/RELEASE.md", "example.com/old/module\n")
+	writeFile(t, dir, "docs/keep.md", "public docs\n")
+	mustGit(t, dir, "add", ".")
+	mustGit(t, dir, "commit", "-q", "-m", "seed")
+
+	if err := ensureNoReferences(context.Background(), dir, "example.com/old/module"); err == nil {
+		t.Fatal("ensureNoReferences ignored a tracked internal file")
+	}
+	if _, err := removeExcluded(dir, []string{"docs/internal"}); err != nil {
+		t.Fatalf("removeExcluded: %v", err)
+	}
+	if err := ensureNoReferences(context.Background(), dir, "example.com/old/module"); err != nil {
+		t.Fatalf("ensureNoReferences still scans removed paths: %v", err)
+	}
+}
+
+func TestFilterChangedDropsExcludedPaths(t *testing.T) {
+	got := filterChanged(
+		[]string{".claude/guide.md", "docs/internal/RELEASE.md", "docs/keep.md", "go.env"},
+		[]string{"docs/internal", "go.env", ".claude"},
+	)
+	want := []string{"docs/keep.md"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("filterChanged = %v, want %v", got, want)
+	}
+}
+
 func TestPushArgsForceUpdateTheMirrorBranch(t *testing.T) {
 	got := pushArgs("upstream", "main")
 	want := []string{"push", "--force-with-lease", "upstream", "HEAD:refs/heads/main"}
