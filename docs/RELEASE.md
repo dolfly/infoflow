@@ -46,8 +46,8 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
   module path 不匹配而失败。iCode 主干保持原有 iCode module path 不变，厂内接入不受影响。
 - 镜像内容由 `go run ./scripts/upstream_push` 生成：它从当前主干（默认 `HEAD`）建一个
   一次性 worktree，把所有引用（`go.mod` 的 module 行、import、文档与 proto）由 iCode 路径
-  改写为 `github.com/dolfly/infoflow`，再跑 `gofmt`（只检查是否新增违规）、`go vet ./...`
-  和 `go test ./...` 校验，最后丢弃 worktree。
+  改写为 `github.com/dolfly/infoflow`，再从改写后的 `.proto` 重新生成 `.pb.go`，最后跑
+  `gofmt`（只检查是否新增违规）、`go vet ./...` 和 `go test ./...` 校验，并丢弃 worktree。
 - 默认是 dry run：只打印将改写的文件，不提交、不推送。需要发布时显式加 `-push`：
 
   ```bash
@@ -56,10 +56,24 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
 
   它会提交改写并在 `upstream/main` 上推送。可用 `-from`、`-remote`、`-branch` 覆盖源版本、
   远端和分支名。
-- 生成文件（首行 `// Code generated ... DO NOT EDIT.`）只改写 import 声明。protobuf
-  descriptor 里的 `go_package` 是长度前缀的字节串，纯文本替换会破坏 descriptor 并导致
-  `framepb` 初始化 panic；因此镜像中 `bot/websocket/framepb/frame.pb.go` 的 descriptor
-  仍保留旧路径，这是预期行为。
+- `.proto` 是生成文件的规范来源：工具在改写后的 worktree 内执行
+
+  ```bash
+  protoc -I . --go_out=. --go_opt=module=github.com/dolfly/infoflow \
+    --plugin=protoc-gen-go=<protoc-gen-go> proto/*.proto
+  ```
+
+  重新生成 `.pb.go`，因此镜像里的 protobuf descriptor 也带新 module path，不会残留旧路径。
+- 依赖 `protoc` 和 `protoc-gen-go v1.36.11`。仓库现有的 `frame.pb.go` 由
+  `protoc-gen-go v1.36.11` + protobuf `v33.4`（头部显示 `protoc v6.33.4`）生成；版本不同会
+  只影响头部注释行。插件安装方式：
+
+  ```bash
+  go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+  ```
+
+  非默认路径可用 `-protoc` / `-protoc-gen-go` 指定；缺失时工具直接报错，不会产出半成品镜像。
+- 不由 `.proto` 生成的其它生成文件只改写 import 声明；改写后仍残留旧路径会视为错误并中止。
 - 镜像是派生内容：不要在 GitHub 上手工修改，也不要把 `upstream/main` 合回 iCode 主干。
   每次发布都从主干重新生成。
 

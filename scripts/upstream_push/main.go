@@ -4,6 +4,7 @@
 // icode.baidu.com/... module path. The GitHub mirror must declare
 // github.com/dolfly/infoflow so that `go get github.com/dolfly/infoflow`
 // resolves. This command rewrites the module path in a throwaway worktree,
+// regenerates the protobuf bindings from the rewritten .proto sources,
 // verifies the rewritten tree, and only pushes when -push is given.
 package main
 
@@ -42,9 +43,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 	newModule := fs.String("new-module", defaultNewModulePath, "module path declared by the upstream mirror")
 	remote := fs.String("remote", "upstream", "git remote that hosts the mirror")
 	branch := fs.String("branch", "main", "remote branch to publish")
+	protocFlag := fs.String("protoc", "protoc", "protoc executable (protobuf compiler)")
+	protocGenGoFlag := fs.String("protoc-gen-go", "protoc-gen-go", "protoc-gen-go plugin executable")
 	push := fs.Bool("push", false, "commit the rewrite and push it to the remote")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	protocPath, err := exec.LookPath(*protocFlag)
+	if err != nil {
+		return fmt.Errorf("protoc not found (%q): install protobuf compiler 33.4+ or pass -protoc: %w", *protocFlag, err)
+	}
+	pluginPath, err := exec.LookPath(*protocGenGoFlag)
+	if err != nil {
+		return fmt.Errorf("protoc-gen-go not found (%q): run `go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11` or pass -protoc-gen-go: %w", *protocGenGoFlag, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -98,6 +110,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	if len(changed) == 0 {
 		return fmt.Errorf("no tracked file references %s at %s", oldModule, *from)
+	}
+	if err := regenerateBindings(ctx, worktree, *newModule, protocPath, pluginPath); err != nil {
+		return err
 	}
 
 	if err := ensureNoReferences(ctx, worktree, oldModule); err != nil {
@@ -175,33 +190,12 @@ func rewriteFileContent(rel string, content []byte, oldPath, newPath string) ([]
 	return rewriteModulePath(content, oldPath, newPath)
 }
 
-// referencesModulePath reports whether content still needs rewriting.
-func referencesModulePath(rel string, content []byte, modulePath string) bool {
-	if isGeneratedGoFile(rel, content) {
-		return importsModulePath(content, modulePath)
-	}
-	return bytes.Contains(content, []byte(modulePath))
-}
-
 func isGeneratedGoFile(rel string, content []byte) bool {
 	if !strings.HasSuffix(rel, ".go") {
 		return false
 	}
 	firstLine, _, _ := strings.Cut(string(content), "\n")
 	return strings.HasPrefix(firstLine, "// Code generated ") && strings.Contains(firstLine, "DO NOT EDIT")
-}
-
-func importsModulePath(content []byte, modulePath string) bool {
-	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.ImportsOnly)
-	if err != nil {
-		return bytes.Contains(content, []byte(modulePath))
-	}
-	for _, spec := range file.Imports {
-		if path, ok := importPath(spec); ok && matchesModulePath(path, modulePath) {
-			return true
-		}
-	}
-	return false
 }
 
 // rewriteImportsOnly rewrites module-path import literals without touching any
@@ -322,24 +316,53 @@ func ensureClean(root string) error {
 }
 
 func ensureNoReferences(ctx context.Context, dir, needle string) error {
-	matches, err := grepFiles(ctx, dir, needle)
+	remaining, err := grepFiles(ctx, dir, needle)
 	if err != nil {
 		return err
-	}
-	var remaining []string
-	for _, rel := range matches {
-		content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
-		if err != nil {
-			return fmt.Errorf("read %s: %w", rel, err)
-		}
-		if referencesModulePath(rel, content, needle) {
-			remaining = append(remaining, rel)
-		}
 	}
 	if len(remaining) > 0 {
 		return fmt.Errorf("rewritten tree still references %s in %s", needle, strings.Join(remaining, ", "))
 	}
 	return nil
+}
+
+// regenerateBindings regenerates the checked-in protobuf bindings from the
+// rewritten .proto sources, so their embedded descriptors carry the mirror
+// module path instead of the source module path.
+func regenerateBindings(ctx context.Context, dir, modulePath, protocPath, pluginPath string) error {
+	protos, err := protoFiles(dir)
+	if err != nil {
+		return err
+	}
+	if len(protos) == 0 {
+		return nil
+	}
+	args := []string{
+		"-I", ".",
+		"--go_out=.",
+		"--go_opt=module=" + modulePath,
+		"--plugin=protoc-gen-go=" + pluginPath,
+	}
+	args = append(args, protos...)
+	if err := runCommand(ctx, dir, protocPath, args...); err != nil {
+		return fmt.Errorf("regenerate protobuf bindings: %w", err)
+	}
+	return nil
+}
+
+func protoFiles(dir string) ([]string, error) {
+	out, err := gitOutput(dir, "ls-files", "-z", "--", "*.proto")
+	if err != nil {
+		return nil, fmt.Errorf("list proto files: %w", err)
+	}
+	var files []string
+	for _, file := range strings.Split(out, "\x00") {
+		if file != "" {
+			files = append(files, file)
+		}
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 func verifyTree(ctx context.Context, dir string, unformattedBefore []string) error {
