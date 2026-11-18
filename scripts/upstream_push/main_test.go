@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -326,14 +327,7 @@ func TestDefaultExcludesCoverInternalMaterial(t *testing.T) {
 		".sdk-test",
 		"scripts/regression_test",
 	} {
-		found := false
-		for _, exclude := range got {
-			if exclude == want {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.Contains(got, want) {
 			t.Fatalf("defaultExcludes missing %q: %v", want, got)
 		}
 	}
@@ -398,18 +392,22 @@ func TestCommitMirrorUsesNeutralIdentity(t *testing.T) {
 }
 
 func TestCommitMessageNamesOnlyPublishedModulePath(t *testing.T) {
-	msg := commitMessage("github.com/dolfly/infoflow")
+	const newModule = "github.com/dolfly/infoflow"
+	msg := commitMessage(newModule)
 	for _, needle := range []string{
-		"github.com/dolfly/infoflow",
+		newModule,
 		"Co-Authored-By: Claude Code <noreply@anthropic.com>",
 	} {
 		if !strings.Contains(msg, needle) {
 			t.Fatalf("commitMessage missing %q:\n%s", needle, msg)
 		}
 	}
-	for _, leaked := range []string{"icode.baidu.com", "example.com/old/module"} {
-		if strings.Contains(msg, leaked) {
-			t.Fatalf("commitMessage leaks the source module path %q:\n%s", leaked, msg)
+	// The mirror is public: any dotted path other than the published module
+	// would name the source module or an internal host.
+	for field := range strings.FieldsSeq(msg) {
+		field = strings.Trim(field, "`.,;:()")
+		if strings.Contains(field, "/") && strings.Contains(field, ".") && !strings.Contains(field, newModule) {
+			t.Fatalf("commitMessage names a path other than %s: %q\n%s", newModule, field, msg)
 		}
 	}
 }
