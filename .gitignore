@@ -5,6 +5,8 @@ output
 .*.swp
 .*.swo
 .sdk-factory/
+site/
+.venv-docs/
 *.diagnostics/
 *.cleanup-recovery.json
 *.smoke-debug.json

@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.2 - 2026-11-18
+
+- Restructure documentation: `README.md` is now a concise entry point, and the
+  install, quick start, usage, AI dynamic card, FAQ, testing, and API reference
+  pages live under `docs/`. No public API changes since v0.2.0.
+- Add a MkDocs Material documentation site (`mkdocs.yml`) and a GitHub Actions
+  workflow that builds it and publishes `site/` to the `gh-pages` branch.
+  GitHub Pages still needs to be enabled in repository settings (the mirror is
+  a private repository on a Free plan).
+- Move iCode-only release and regression documentation to `docs/internal/`.
+  `scripts/upstream_push` now removes `docs/internal`, `go.env`, `ci.yml`,
+  agent guides, and worker evidence from the GitHub mirror, in addition to
+  rewriting the module path and regenerating protobuf bindings.
+- Remove internal proxy and internal guide links from public documentation and
+  from the Makefile/CI comments.
+
 ## v0.2.0 - 2026-11-04
 
 - Align the dynamic-card public model with KU「AI 动态消息接入指南」v37

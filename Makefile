@@ -1,4 +1,4 @@
-# 百度 Go 编译环境使用指南 https://ku.baidu-int.com/d/SzGt0sD37hWmmp
+# Go build targets for local verification and iCode CI.
 
 HOMEDIR := $(shell pwd)
 OUTDIR  := $(HOMEDIR)/output

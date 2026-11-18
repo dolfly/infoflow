@@ -46,8 +46,11 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
   module path 不匹配而失败。iCode 主干保持原有 iCode module path 不变，厂内接入不受影响。
 - 镜像内容由 `go run ./scripts/upstream_push` 生成：它从当前主干（默认 `HEAD`）建一个
   一次性 worktree，把所有引用（`go.mod` 的 module 行、import、文档与 proto）由 iCode 路径
-  改写为 `github.com/dolfly/infoflow`，再从改写后的 `.proto` 重新生成 `.pb.go`，最后跑
-  `gofmt`（只检查是否新增违规）、`go vet ./...` 和 `go test ./...` 校验，并丢弃 worktree。
+  改写为 `github.com/dolfly/infoflow`，删除仅属于 iCode 的路径，再从改写后的 `.proto`
+  重新生成 `.pb.go`，最后跑 `gofmt`（只检查是否新增违规）、`go vet ./...` 和
+  `go test ./...` 校验，并丢弃 worktree。
+- 默认排除的内部路径为 `docs/internal`、`go.env`、`ci.yml`、`.claude`、`.sdk-factory`、
+  `.sdk-release`、`.sdk-test`；可用 `-exclude` 覆盖（逗号分隔，必须位于 worktree 内）。
 - 默认是 dry run：只打印将改写的文件，不提交、不推送。需要发布时显式加 `-push`：
 
   ```bash
@@ -77,6 +80,29 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
 - 不由 `.proto` 生成的其它生成文件只改写 import 声明；改写后仍残留旧路径会视为错误并中止。
 - 镜像是派生内容：不要在 GitHub 上手工修改，也不要把 `upstream/main` 合回 iCode 主干。
   每次发布都从主干重新生成。
+
+## 文档站发布
+
+- 文档源在 `docs/`，使用 MkDocs Material 构建；配置见仓库根目录 `mkdocs.yml`。
+  `docs/internal/` 通过 `exclude_docs` 排除，不会进入站点；镜像里该目录整体被删除。
+- GitHub Actions 工作流 `.github/workflows/docs.yml` 在 `upstream` 仓库的 `main` 分支
+  推送后执行：安装 `mkdocs-material`、`mkdocs build`，再用
+  `peaceiris/actions-gh-pages` 把 `site/` 发布到 `gh-pages` 分支。
+- 本地预览：
+
+  ```bash
+  python3 -m venv .venv-docs
+  . .venv-docs/bin/activate
+  pip install 'mkdocs==1.6.1' 'mkdocs-material==9.7.7'
+  mkdocs serve
+  ```
+
+- `gh-pages` 分支由工作流维护，不要手工提交。GitHub Pages 需要在仓库 Settings → Pages
+  中选择 `gh-pages` 分支才能对外提供服务。
+- 当前 `dolfly/infoflow` 是 private 仓库且账号为 Free 计划，GitHub Pages 对 Free 账号的
+  private 仓库不可用；`gh-pages` 分支和工作流可以先就绪，等仓库公开或计划升级后再在
+  Settings → Pages 一键启用。
+- 文档站地址为 `https://dolfly.github.io/infoflow/`（Pages 启用后生效）。
 
 ## 消费者接入
 
@@ -118,7 +144,7 @@ Go 用 semver 预发布标识区分通道：两条通道共用同一个 iCode �
 
 | 通道 | tag 形态 | 消费者入口 | 最新版解析 |
 |-|-|-|-|
-| 正式版 | `v0.1.0`（本仓库首发正式版）、`v0.2.0` | `go get <module>@v0.1.0` | `@latest` / `@upgrade` 命中 |
+| 正式版 | `v0.1.0`（本仓库首发正式版）、`v0.2.0`、`v0.2.2` | `go get <module>@v0.2.2` | `@latest` / `@upgrade` 命中 |
 | beta | `v0.1.0-beta.1`、`v0.1.0-beta.2`、`v0.1.0-rc.1` | `go get <module>@v0.1.0-beta.1` | 存在正式版 tag 时不命中，必须显式指定 |
 
 - beta 只在消费者显式指定版本时才拿得到：
@@ -142,5 +168,6 @@ Go 用 semver 预发布标识区分通道：两条通道共用同一个 iCode �
 - 由人决定并执行：版本号与发布时机、`git tag` / `git push origin <tag>`、
   `scripts/upstream_push -push`、`CHANGELOG.md` 与 release note、必要时流转 iCafe 卡片状态。
 - 发布前人工确认项：tag 版本号与发布时机；`CHANGELOG.md` / release note 是否同步；
-  GitHub 镜像是否已从主干重新生成；若未来出现厂内 Go 模块镜像需求，需要重新评估本文档
+  GitHub 镜像是否已从主干重新生成；`mkdocs build` 是否通过、`gh-pages` 是否已更新；
+  若未来出现厂内 Go 模块镜像需求，需要重新评估本文档
   （当前平台事实来源中没有 Go 私服上传途径）。
