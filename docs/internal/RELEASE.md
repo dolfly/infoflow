@@ -50,7 +50,8 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
   重新生成 `.pb.go`，最后跑 `gofmt`（只检查是否新增违规）、`go vet ./...` 和
   `go test ./...` 校验，并丢弃 worktree。
 - 默认排除的内部路径为 `docs/internal`、`go.env`、`ci.yml`、`.claude`、`.sdk-factory`、
-  `.sdk-release`、`.sdk-test`；可用 `-exclude` 覆盖（逗号分隔，必须位于 worktree 内）。
+  `.sdk-release`、`.sdk-test`、`scripts/regression_test`；可用 `-exclude` 覆盖
+  （逗号分隔，必须位于 worktree 内）。
 - 默认是 dry run：只打印将改写的文件，不提交、不推送。需要发布时显式加 `-push`：
 
   ```bash

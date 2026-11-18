@@ -324,6 +324,7 @@ func TestDefaultExcludesCoverInternalMaterial(t *testing.T) {
 		".sdk-factory",
 		".sdk-release",
 		".sdk-test",
+		"scripts/regression_test",
 	} {
 		found := false
 		for _, exclude := range got {
