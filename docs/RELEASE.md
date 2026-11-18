@@ -26,8 +26,9 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
 
 - 合入 CR 由人完成；Agent 的终点是 review handoff，不是合入。
 - 打 tag 由人完成，tag 形态有两种：正式版 `vX.Y.Z`（如首发正式版 `v0.1.0`），
-  beta 预发布 `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N`（如 `v0.1.0-beta.1`）；仓库中没有也不
-  需要发布脚本，没有 `publish` 流水线 profile。
+  beta 预发布 `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N`（如 `v0.1.0-beta.1`）；厂内通道没有也不
+  需要发布脚本，没有 `publish` 流水线 profile；GitHub 镜像通道由
+  `scripts/upstream_push` 生成（见下文「GitHub upstream 镜像」）。
 - tag 推送成功即发布完成：没有上传步骤，没有私服 artifact，没有发布流水线触发。
 
 ## 模块与仓库布局
@@ -37,6 +38,30 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
 - `go.mod` 与 `go.sum` 随代码提交，消费者据此锁定版本。
 - 仓库内 `go.env` 提供厂内等价环境（`GOPROXY=http://goproxy.baidu-int.com`、
   `GOPRIVATE=*.baidu.com`、`GO111MODULE=on`），Makefile 通过 `GOENV` 使用它。
+
+## GitHub upstream 镜像
+
+- `upstream` 远端指向 `https://github.com/dolfly/infoflow.git`。GitHub 侧的模块必须声明
+  `module github.com/dolfly/infoflow`，否则 `go get github.com/dolfly/infoflow` 会因
+  module path 不匹配而失败。iCode 主干保持原有 iCode module path 不变，厂内接入不受影响。
+- 镜像内容由 `go run ./scripts/upstream_push` 生成：它从当前主干（默认 `HEAD`）建一个
+  一次性 worktree，把所有引用（`go.mod` 的 module 行、import、文档与 proto）由 iCode 路径
+  改写为 `github.com/dolfly/infoflow`，再跑 `gofmt`（只检查是否新增违规）、`go vet ./...`
+  和 `go test ./...` 校验，最后丢弃 worktree。
+- 默认是 dry run：只打印将改写的文件，不提交、不推送。需要发布时显式加 `-push`：
+
+  ```bash
+  go run ./scripts/upstream_push -push
+  ```
+
+  它会提交改写并在 `upstream/main` 上推送。可用 `-from`、`-remote`、`-branch` 覆盖源版本、
+  远端和分支名。
+- 生成文件（首行 `// Code generated ... DO NOT EDIT.`）只改写 import 声明。protobuf
+  descriptor 里的 `go_package` 是长度前缀的字节串，纯文本替换会破坏 descriptor 并导致
+  `framepb` 初始化 panic；因此镜像中 `bot/websocket/framepb/frame.pb.go` 的 descriptor
+  仍保留旧路径，这是预期行为。
+- 镜像是派生内容：不要在 GitHub 上手工修改，也不要把 `upstream/main` 合回 iCode 主干。
+  每次发布都从主干重新生成。
 
 ## 消费者接入
 
@@ -94,11 +119,13 @@ Go 用 semver 预发布标识区分通道：两条通道共用同一个 iCode �
 
 ## 人工边界
 
-- SDK Worker / Agent 可以：写代码、跑本地验证、维护本文档与 handoff 证据。
-- SDK Worker / Agent 不可以：创建或推送 tag、改 `go.mod` 的 module 路径、以"发布"为名
-  修改版本号、触发任何发布动作。
+- SDK Worker / Agent 可以：写代码、跑本地验证、维护本文档与 handoff 证据、以 dry run
+  方式运行 `scripts/upstream_push`（不提交、不推送）。
+- SDK Worker / Agent 不可以：创建或推送 tag、改主干 `go.mod` 的 module 路径、以"发布"为名
+  修改版本号、未经确认触发任何发布动作。`scripts/upstream_push -push` 会改写一次性
+  worktree 并推送 `upstream`，属于发布动作，需由人确认。
 - 由人决定并执行：版本号与发布时机、`git tag` / `git push origin <tag>`、
-  `CHANGELOG.md` 与 release note、必要时流转 iCafe 卡片状态。
+  `scripts/upstream_push -push`、`CHANGELOG.md` 与 release note、必要时流转 iCafe 卡片状态。
 - 发布前人工确认项：tag 版本号与发布时机；`CHANGELOG.md` / release note 是否同步；
-  若未来出现厂内 Go 模块镜像需求，需要重新评估本文档（当前平台事实来源中没有
-  Go 私服上传途径）。
+  GitHub 镜像是否已从主干重新生成；若未来出现厂内 Go 模块镜像需求，需要重新评估本文档
+  （当前平台事实来源中没有 Go 私服上传途径）。

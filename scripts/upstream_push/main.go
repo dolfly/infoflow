@@ -1,0 +1,453 @@
+// Command upstream_push prepares the GitHub upstream mirror.
+//
+// The iCode repository is the source of truth and keeps its
+// icode.baidu.com/... module path. The GitHub mirror must declare
+// github.com/dolfly/infoflow so that `go get github.com/dolfly/infoflow`
+// resolves. This command rewrites the module path in a throwaway worktree,
+// verifies the rewritten tree, and only pushes when -push is given.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const defaultNewModulePath = "github.com/dolfly/infoflow"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "upstream_push:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("upstream_push", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	from := fs.String("from", "HEAD", "source revision to mirror")
+	newModule := fs.String("new-module", defaultNewModulePath, "module path declared by the upstream mirror")
+	remote := fs.String("remote", "upstream", "git remote that hosts the mirror")
+	branch := fs.String("branch", "main", "remote branch to publish")
+	push := fs.Bool("push", false, "commit the rewrite and push it to the remote")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
+	root, err := gitOutput(".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("locate repository root: %w", err)
+	}
+	if err := ensureClean(root); err != nil {
+		return err
+	}
+
+	tmp, err := os.MkdirTemp("", "infoflow-upstream-")
+	if err != nil {
+		return fmt.Errorf("create temporary directory: %w", err)
+	}
+	defer os.RemoveAll(tmp)
+
+	worktree := filepath.Join(tmp, "repo")
+	if err := runGit(root, "worktree", "add", "--detach", worktree, *from); err != nil {
+		return fmt.Errorf("create throwaway worktree: %w", err)
+	}
+	defer func() {
+		if err := runGitQuiet(root, "worktree", "remove", "--force", worktree); err != nil {
+			_ = runGitQuiet(root, "worktree", "prune")
+		}
+	}()
+
+	goMod, err := os.ReadFile(filepath.Join(worktree, "go.mod"))
+	if err != nil {
+		return fmt.Errorf("read go.mod: %w", err)
+	}
+	oldModule, err := parseModulePath(goMod)
+	if err != nil {
+		return err
+	}
+	if oldModule == *newModule {
+		return fmt.Errorf("go.mod at %s already declares %s", *from, *newModule)
+	}
+
+	// HEAD may already contain gofmt violations; the rewrite must not add new ones.
+	unformattedBefore, err := unformattedFiles(ctx, worktree)
+	if err != nil {
+		return err
+	}
+
+	changed, err := rewriteWorktree(ctx, worktree, oldModule, *newModule)
+	if err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return fmt.Errorf("no tracked file references %s at %s", oldModule, *from)
+	}
+
+	if err := ensureNoReferences(ctx, worktree, oldModule); err != nil {
+		return err
+	}
+	if err := verifyTree(ctx, worktree, unformattedBefore); err != nil {
+		return err
+	}
+
+	if len(unformattedBefore) > 0 {
+		fmt.Fprintf(stdout, "note: %s already has gofmt violations (left unchanged): %s\n", *from, strings.Join(unformattedBefore, ", "))
+	}
+	fmt.Fprintf(stdout, "rewrote %d file(s) from %s to %s in a throwaway worktree\n", len(changed), oldModule, *newModule)
+	for _, file := range changed {
+		fmt.Fprintf(stdout, "  %s\n", file)
+	}
+
+	if !*push {
+		fmt.Fprintf(stdout, "\ndry run: nothing was committed or pushed.\nrerun with -push to commit and push to %s/%s\n", *remote, *branch)
+		return nil
+	}
+
+	if err := runGit(worktree, "add", "-A"); err != nil {
+		return fmt.Errorf("stage rewritten tree: %w", err)
+	}
+	if err := runGit(worktree, "commit", "-q", "-m", commitMessage(oldModule, *newModule)); err != nil {
+		return fmt.Errorf("commit rewritten tree: %w", err)
+	}
+	if err := runGit(worktree, "push", *remote, pushRefspec(*branch)); err != nil {
+		return fmt.Errorf("push to %s: %w", *remote, err)
+	}
+	head, _ := gitOutput(worktree, "rev-parse", "HEAD")
+	fmt.Fprintf(stdout, "pushed %s to %s/%s\n", strings.TrimSpace(head), *remote, *branch)
+	return nil
+}
+
+// parseModulePath returns the module path declared by go.mod.
+func parseModulePath(goMod []byte) (string, error) {
+	for _, raw := range strings.Split(string(goMod), "\n") {
+		line := strings.TrimSpace(raw)
+		if line != "module" && !strings.HasPrefix(line, "module ") && !strings.HasPrefix(line, "module\t") {
+			continue
+		}
+		path := strings.TrimSpace(strings.TrimPrefix(line, "module"))
+		if i := strings.Index(path, "//"); i >= 0 {
+			path = strings.TrimSpace(path[:i])
+		}
+		path = strings.Trim(path, `"`)
+		if path == "" {
+			return "", errors.New("go.mod has an empty module directive")
+		}
+		if strings.ContainsAny(path, " \t") {
+			return "", fmt.Errorf("go.mod module directive is malformed: %q", line)
+		}
+		return path, nil
+	}
+	return "", errors.New("go.mod has no module directive")
+}
+
+// rewriteModulePath replaces every occurrence of oldPath with newPath.
+func rewriteModulePath(content []byte, oldPath, newPath string) ([]byte, bool) {
+	if oldPath == "" || oldPath == newPath || !bytes.Contains(content, []byte(oldPath)) {
+		return content, false
+	}
+	return bytes.ReplaceAll(content, []byte(oldPath), []byte(newPath)), true
+}
+
+// rewriteFileContent rewrites one tracked file. Go files marked as generated
+// only get their import paths rewritten: generated protobuf descriptors embed
+// length-prefixed byte strings that would be corrupted by a plain text edit.
+func rewriteFileContent(rel string, content []byte, oldPath, newPath string) ([]byte, bool) {
+	if isGeneratedGoFile(rel, content) {
+		return rewriteImportsOnly(content, oldPath, newPath)
+	}
+	return rewriteModulePath(content, oldPath, newPath)
+}
+
+// referencesModulePath reports whether content still needs rewriting.
+func referencesModulePath(rel string, content []byte, modulePath string) bool {
+	if isGeneratedGoFile(rel, content) {
+		return importsModulePath(content, modulePath)
+	}
+	return bytes.Contains(content, []byte(modulePath))
+}
+
+func isGeneratedGoFile(rel string, content []byte) bool {
+	if !strings.HasSuffix(rel, ".go") {
+		return false
+	}
+	firstLine, _, _ := strings.Cut(string(content), "\n")
+	return strings.HasPrefix(firstLine, "// Code generated ") && strings.Contains(firstLine, "DO NOT EDIT")
+}
+
+func importsModulePath(content []byte, modulePath string) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.ImportsOnly)
+	if err != nil {
+		return bytes.Contains(content, []byte(modulePath))
+	}
+	for _, spec := range file.Imports {
+		if path, ok := importPath(spec); ok && matchesModulePath(path, modulePath) {
+			return true
+		}
+	}
+	return false
+}
+
+// rewriteImportsOnly rewrites module-path import literals without touching any
+// other byte in the file.
+func rewriteImportsOnly(content []byte, oldPath, newPath string) ([]byte, bool) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "", content, parser.ImportsOnly)
+	if err != nil {
+		return content, false
+	}
+	type edit struct {
+		start int
+		end   int
+		text  string
+	}
+	var edits []edit
+	for _, spec := range file.Imports {
+		path, ok := importPath(spec)
+		if !ok || !matchesModulePath(path, oldPath) {
+			continue
+		}
+		edits = append(edits, edit{
+			start: fset.Position(spec.Path.Pos()).Offset,
+			end:   fset.Position(spec.Path.End()).Offset,
+			text:  strconv.Quote(newPath + strings.TrimPrefix(path, oldPath)),
+		})
+	}
+	if len(edits) == 0 {
+		return content, false
+	}
+	sort.Slice(edits, func(i, j int) bool { return edits[i].start > edits[j].start })
+	out := append([]byte(nil), content...)
+	for _, e := range edits {
+		next := make([]byte, 0, len(out)-(e.end-e.start)+len(e.text))
+		next = append(next, out[:e.start]...)
+		next = append(next, e.text...)
+		next = append(next, out[e.end:]...)
+		out = next
+	}
+	return out, true
+}
+
+func importPath(spec *ast.ImportSpec) (string, bool) {
+	path, err := strconv.Unquote(spec.Path.Value)
+	if err != nil {
+		return "", false
+	}
+	return path, true
+}
+
+func matchesModulePath(path, modulePath string) bool {
+	return path == modulePath || strings.HasPrefix(path, modulePath+"/")
+}
+
+// rewriteWorktree rewrites every tracked file in dir that references oldPath
+// and returns the rewritten paths, sorted.
+func rewriteWorktree(ctx context.Context, dir, oldPath, newPath string) ([]string, error) {
+	files, err := grepFiles(ctx, dir, oldPath)
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	for _, rel := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", rel, err)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		rewritten, ok := rewriteFileContent(rel, content, oldPath, newPath)
+		if !ok {
+			continue
+		}
+		if err := os.WriteFile(path, rewritten, info.Mode().Perm()); err != nil {
+			return nil, fmt.Errorf("write %s: %w", rel, err)
+		}
+		changed = append(changed, rel)
+	}
+	sort.Strings(changed)
+	return changed, nil
+}
+
+// grepFiles lists tracked files in dir whose content contains needle.
+func grepFiles(ctx context.Context, dir, needle string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "grep", "-l", "-z", "-F", "-e", needle, "--", ".")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil // git grep exits 1 when nothing matches
+		}
+		return nil, fmt.Errorf("git grep: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var files []string
+	for _, file := range strings.Split(stdout.String(), "\x00") {
+		if file != "" {
+			files = append(files, file)
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+func ensureClean(root string) error {
+	status, err := gitOutput(root, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return fmt.Errorf("check working tree: %w", err)
+	}
+	if strings.TrimSpace(status) != "" {
+		return fmt.Errorf("working tree is not clean; commit or stash first:\n%s", status)
+	}
+	return nil
+}
+
+func ensureNoReferences(ctx context.Context, dir, needle string) error {
+	matches, err := grepFiles(ctx, dir, needle)
+	if err != nil {
+		return err
+	}
+	var remaining []string
+	for _, rel := range matches {
+		content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rel, err)
+		}
+		if referencesModulePath(rel, content, needle) {
+			remaining = append(remaining, rel)
+		}
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("rewritten tree still references %s in %s", needle, strings.Join(remaining, ", "))
+	}
+	return nil
+}
+
+func verifyTree(ctx context.Context, dir string, unformattedBefore []string) error {
+	unformattedAfter, err := unformattedFiles(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if added := newUnformatted(unformattedBefore, unformattedAfter); len(added) > 0 {
+		return fmt.Errorf("rewrite introduced gofmt violations:\n%s", strings.Join(added, "\n"))
+	}
+	for _, args := range [][]string{
+		{"vet", "./..."},
+		{"test", "./..."},
+	} {
+		if err := runCommand(ctx, dir, "go", args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unformattedFiles lists the files gofmt would change, relative to dir.
+func unformattedFiles(ctx context.Context, dir string) ([]string, error) {
+	out, err := outputCommand(ctx, dir, "gofmt", "-l", ".")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			files = append(files, line)
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+// newUnformatted returns the files that became unformatted because of the
+// rewrite, ignoring violations that already existed at the source revision.
+func newUnformatted(before, after []string) []string {
+	existing := make(map[string]bool, len(before))
+	for _, file := range before {
+		existing[file] = true
+	}
+	var added []string
+	for _, file := range after {
+		if !existing[file] {
+			added = append(added, file)
+		}
+	}
+	sort.Strings(added)
+	return added
+}
+
+func pushRefspec(branch string) string {
+	return "HEAD:refs/heads/" + branch
+}
+
+func commitMessage(oldModule, newModule string) string {
+	return fmt.Sprintf(`chore(release): publish upstream module path %s
+
+Rewrite the module path from %s to %s so the GitHub mirror resolves with
+go get. Generated by scripts/upstream_push; do not edit the mirror by hand.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>`, newModule, oldModule, newModule)
+}
+
+func runGit(dir string, args ...string) error {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func runGitQuiet(dir string, args ...string) error {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	return cmd.Run()
+}
+
+func gitOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+func runCommand(ctx context.Context, dir, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func outputCommand(ctx context.Context, dir, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}

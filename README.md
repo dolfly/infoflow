@@ -34,6 +34,9 @@ go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@v0.2.0
 协议直连解析，`GOPRIVATE`（等价的还有 `GONOPROXY`）让它们绕过 proxy（版本锁定见 docs/RELEASE.md）。
 更完整的厂内 Go 环境配置（`GONOPROXY` / `GONOSUMDB` / `GO111MODULE`）见《百度内 Go Module 使用指南》（https://ku.baidu-int.com/knowledge/HFVrC7hq1Q/9IaD11zSiz/a1zD7CMpKX/0dd43c1b6d1a49）；上面两条已覆盖拉取本模块所需。
 
+GitHub 镜像 `github.com/dolfly/infoflow` 的 module path 由 `scripts/upstream_push` 在推送时
+改写生成（流程见 [docs/RELEASE.md](docs/RELEASE.md)）；镜像内容不要手工修改，也不要合并回主干。
+
 安装校验：在临时模块中 `go mod init scratch`，加上上面的依赖，再写入下面的 `main.go` 并执行
 `go run .`：
 

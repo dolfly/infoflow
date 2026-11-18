@@ -50,6 +50,7 @@ type AIGCRequest struct {
 	CID      string `json:"cid"`
 	AIGCType int    `json:"aigcType"`
 }
+
 // FetchAigcByEventIDRequest carries the eventId created by the same
 // application via createEvent with conference.autoAigc=1 enabled. It must not
 // be replaced with a meeting cid.
@@ -197,6 +198,7 @@ func (s Service) FetchAIGC(ctx context.Context, r AIGCRequest) (AIGCResult, erro
 	out.raw = raw
 	return out, nil
 }
+
 // FetchAigcByEventId returns the meeting AIGC result for an eventId created by
 // the same application. It mirrors the Node qyOpenApi contract route
 // /workflow/api/calendar/qyOpenApi/v1/fetchAigcByEventId and shares the AIGC
