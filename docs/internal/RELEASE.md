@@ -58,9 +58,13 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
   go run ./scripts/upstream_push -push
   ```
 
-  它会提交改写并用 `--force-with-lease` 覆盖 `upstream/main`。镜像是每次从主干重新生成的
-  派生内容，历史不保证 fast-forward；如果远端在最近一次 fetch 后被别人改动，推送会失败而
-  不是静默覆盖。可用 `-from`、`-remote`、`-branch` 覆盖源版本、远端和分支名。
+  它会创建一个**无父提交**（单提交历史，使用中性 author 身份），再用
+  `--force-with-lease` 覆盖 `upstream/main`。镜像是每次从主干重新生成的派生内容，
+  历史不保证 fast-forward；如果远端在最近一次 fetch 后被别人改动，推送会失败而不是
+  静默覆盖。可用 `-from`、`-remote`、`-branch` 覆盖源版本、远端和分支名。
+- 单提交历史意味着镜像里不会出现主干 commit message、作者或内部 module path。重写历史
+  后如果还要保留已发布的 tag，必须把 tag 和 GitHub Release 一并移动到新的镜像提交；
+  旧提交在 GitHub 上可能仍能通过 SHA 访问，彻底清除需要联系 GitHub Support 或重建仓库。
 - `.proto` 是生成文件的规范来源：工具在改写后的 worktree 内执行
 
   ```bash

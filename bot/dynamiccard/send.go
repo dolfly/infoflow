@@ -45,10 +45,11 @@ type SendRequest struct {
 }
 
 // AtOptions is the @ declaration of the first sendUnifiedMsg, matching the
-// KU「AI 动态消息接入指南」v37 contract. By default it is written to the top-level
-// message.body as one {"type":"AT","atall":<bool>,"atusers":[...]} node, which is
-// a sibling of contents and not contents.body. The markdown text must also
-// contain "@<uuapId>" for each mentioned user, otherwise the client renders no
+// platform's AI dynamic message guide v37 contract. By default it is written to
+// the top-level message.body as one
+// {"type":"AT","atall":<bool>,"atusers":[...]} node, which is a sibling of
+// contents and not contents.body. The markdown text must also contain
+// "@<uuapId>" for each mentioned user, otherwise the client renders no
 // highlight and no notification; the SDK reports that as the advisory
 // WarningAtMentionTextMissing and can inject it when AutoMentionText is true.
 //

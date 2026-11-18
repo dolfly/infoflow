@@ -543,11 +543,11 @@ func (c *ColumnComponent) UnmarshalJSON(raw []byte) error {
 }
 
 // ActionBarComponent is the client-rendered operation bar introduced by the
-// KU「AI 动态消息接入指南」v37. It is usually mounted under contents.footer and is
-// a pure declaration: the client owns icons, layout, display order (ai_tag ->
-// tts -> vote_up -> vote_down -> forward) and the vote state. The SDK validates
-// only the structural minimum (non-empty id, non-nil actions, ai_tag title) and
-// passes unknown keys and fields through.
+// platform's AI dynamic message guide v37. It is usually mounted under
+// contents.footer and is a pure declaration: the client owns icons, layout,
+// display order (ai_tag -> tts -> vote_up -> vote_down -> forward) and the vote
+// state. The SDK validates only the structural minimum (non-empty id, non-nil
+// actions, ai_tag title) and passes unknown keys and fields through.
 type ActionBarComponent struct {
 	Type    string                     `json:"type"`
 	ID      string                     `json:"id"`

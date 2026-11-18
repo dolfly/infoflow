@@ -15,11 +15,14 @@
   rewriting the module path and regenerating protobuf bindings.
 - Remove internal proxy and internal guide links from public documentation and
   from the Makefile/CI comments.
+- Publish the GitHub mirror as a single root commit with a neutral author
+  identity, so source commit messages, authors, and the internal module path do
+  not appear in the upstream history.
 
 ## v0.2.0 - 2026-11-04
 
-- Align the dynamic-card public model with KU「AI 动态消息接入指南」v37
-  (2026-11-03). **Behavior changes for @ only:**
+- Align the dynamic-card public model with the platform's AI dynamic message
+  guide v37 (2026-11-03). **Behavior changes for @ only:**
   `AtOptions.AtAll` / `AtUserIDs` are renamed to `All` / `Users`, the default
   `Transport` is `body` (the `header` write of `message.header.extra.at` is now
   an explicit legacy opt-in and is no longer emitted by default), and the body

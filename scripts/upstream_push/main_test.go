@@ -376,16 +376,86 @@ func TestPushArgsForceUpdateTheMirrorBranch(t *testing.T) {
 	}
 }
 
-func TestCommitMessageNamesBothModulePaths(t *testing.T) {
-	msg := commitMessage("example.com/old/module", "github.com/dolfly/infoflow")
+func TestCommitMirrorUsesNeutralIdentity(t *testing.T) {
+	dir := newGitRepo(t)
+	writeFile(t, dir, "go.mod", "module example.com/old/module\n")
+	mustGit(t, dir, "add", ".")
+	mustGit(t, dir, "commit", "-q", "-m", "trunk history")
+
+	writeFile(t, dir, "go.mod", "module github.com/dolfly/infoflow\n")
+	commit, err := commitMirror(context.Background(), dir, "mirror root commit")
+	if err != nil {
+		t.Fatalf("commitMirror: %v", err)
+	}
+	got, err := gitOutput(dir, "show", "-s", "--format=%an|%ae|%cn|%ce", commit)
+	if err != nil {
+		t.Fatalf("show commit identity: %v", err)
+	}
+	want := mirrorAuthorName + "|" + mirrorAuthorEmail + "|" + mirrorAuthorName + "|" + mirrorAuthorEmail
+	if got != want {
+		t.Fatalf("mirror commit identity = %q, want %q", got, want)
+	}
+}
+
+func TestCommitMessageNamesOnlyPublishedModulePath(t *testing.T) {
+	msg := commitMessage("github.com/dolfly/infoflow")
 	for _, needle := range []string{
-		"example.com/old/module",
 		"github.com/dolfly/infoflow",
 		"Co-Authored-By: Claude Code <noreply@anthropic.com>",
 	} {
 		if !strings.Contains(msg, needle) {
 			t.Fatalf("commitMessage missing %q:\n%s", needle, msg)
 		}
+	}
+	for _, leaked := range []string{"icode.baidu.com", "example.com/old/module"} {
+		if strings.Contains(msg, leaked) {
+			t.Fatalf("commitMessage leaks the source module path %q:\n%s", leaked, msg)
+		}
+	}
+}
+
+func TestCommitMirrorCreatesRootCommit(t *testing.T) {
+	dir := newGitRepo(t)
+	writeFile(t, dir, "go.mod", "module example.com/old/module\n")
+	writeFile(t, dir, "keep.md", "old source\n")
+	mustGit(t, dir, "add", ".")
+	mustGit(t, dir, "commit", "-q", "-m", "trunk history")
+	trunkHead, err := gitOutput(dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("rev-parse trunk HEAD: %v", err)
+	}
+
+	writeFile(t, dir, "go.mod", "module github.com/dolfly/infoflow\n")
+	writeFile(t, dir, "keep.md", "mirror content\n")
+	commit, err := commitMirror(context.Background(), dir, "mirror root commit")
+	if err != nil {
+		t.Fatalf("commitMirror: %v", err)
+	}
+	if commit == "" {
+		t.Fatal("commitMirror returned an empty commit")
+	}
+	if got := readFile(t, dir, "go.mod"); !strings.Contains(got, "github.com/dolfly/infoflow") {
+		t.Fatalf("mirror tree not staged: %q", got)
+	}
+	if got := readFile(t, dir, "keep.md"); got != "mirror content\n" {
+		t.Fatalf("mirror tree not staged: %q", got)
+	}
+
+	parents, err := gitOutput(dir, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		t.Fatalf("rev-list parents: %v", err)
+	}
+	if strings.Contains(parents, " ") {
+		t.Fatalf("mirror commit has parents: %q", parents)
+	}
+	if count, err := gitOutput(dir, "rev-list", "--count", commit); err != nil || strings.TrimSpace(count) != "1" {
+		t.Fatalf("mirror history count = %q, err=%v, want 1", count, err)
+	}
+	if err := exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", trunkHead, commit).Run(); err == nil {
+		t.Fatal("mirror commit still descends from trunk history")
+	}
+	if status, err := gitOutput(dir, "status", "--porcelain"); err != nil || strings.TrimSpace(status) != "" {
+		t.Fatalf("worktree not clean after commitMirror: %q, err=%v", status, err)
 	}
 }
 
