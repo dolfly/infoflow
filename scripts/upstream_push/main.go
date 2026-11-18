@@ -141,7 +141,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err := runGit(worktree, "commit", "-q", "-m", commitMessage(oldModule, *newModule)); err != nil {
 		return fmt.Errorf("commit rewritten tree: %w", err)
 	}
-	if err := runGit(worktree, "push", *remote, pushRefspec(*branch)); err != nil {
+	if err := runGit(worktree, pushArgs(*remote, *branch)...); err != nil {
 		return fmt.Errorf("push to %s: %w", *remote, err)
 	}
 	head, _ := gitOutput(worktree, "rev-parse", "HEAD")
@@ -417,8 +417,11 @@ func newUnformatted(before, after []string) []string {
 	return added
 }
 
-func pushRefspec(branch string) string {
-	return "HEAD:refs/heads/" + branch
+// pushArgs force-updates the mirror branch: it is regenerated from trunk on
+// every publish, so its history is intentionally not a fast-forward. The lease
+// fails the push when the remote ref moved since the last fetch.
+func pushArgs(remote, branch string) []string {
+	return []string{"push", "--force-with-lease", remote, "HEAD:refs/heads/" + branch}
 }
 
 func commitMessage(oldModule, newModule string) string {

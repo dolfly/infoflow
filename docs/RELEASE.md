@@ -54,8 +54,9 @@ Go SDK 没有"上传包"这一步：**发布版本 = iCode 仓库上的一个 se
   go run ./scripts/upstream_push -push
   ```
 
-  它会提交改写并在 `upstream/main` 上推送。可用 `-from`、`-remote`、`-branch` 覆盖源版本、
-  远端和分支名。
+  它会提交改写并用 `--force-with-lease` 覆盖 `upstream/main`。镜像是每次从主干重新生成的
+  派生内容，历史不保证 fast-forward；如果远端在最近一次 fetch 后被别人改动，推送会失败而
+  不是静默覆盖。可用 `-from`、`-remote`、`-branch` 覆盖源版本、远端和分支名。
 - `.proto` 是生成文件的规范来源：工具在改写后的 worktree 内执行
 
   ```bash

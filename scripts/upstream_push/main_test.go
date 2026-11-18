@@ -252,9 +252,11 @@ func TestDefaultNewModulePath(t *testing.T) {
 	}
 }
 
-func TestPushRefspecTargetsUpstreamBranch(t *testing.T) {
-	if got, want := pushRefspec("main"), "HEAD:refs/heads/main"; got != want {
-		t.Fatalf("pushRefspec = %q, want %q", got, want)
+func TestPushArgsForceUpdateTheMirrorBranch(t *testing.T) {
+	got := pushArgs("upstream", "main")
+	want := []string{"push", "--force-with-lease", "upstream", "HEAD:refs/heads/main"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pushArgs = %v, want %v", got, want)
 	}
 }
 
