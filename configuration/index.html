@@ -1,0 +1,1484 @@
+
+<!doctype html>
+<html lang="zh" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="InfoFlow OpenAPI 的 Go 客户端">
+      
+      
+      
+        <link rel="canonical" href="https://dolfly.github.io/infoflow/configuration/">
+      
+      
+        <link rel="prev" href="../quickstart/">
+      
+      
+        <link rel="next" href="../usage/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>配置参考 - InfoFlow Go SDK</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#go-sdk" class="md-skip">
+          跳转至
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="页眉">
+    <a href=".." title="InfoFlow Go SDK" class="md-header__button md-logo" aria-label="InfoFlow Go SDK" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            InfoFlow Go SDK
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              配置参考
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到深色模式"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="切换到深色模式" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到浅色模式"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="切换到浅色模式" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="搜索" placeholder="搜索" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="查找">
+        
+        <button type="reset" class="md-search__icon md-icon" title="清空当前内容" aria-label="清空当前内容" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            正在初始化搜索引擎
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/dolfly/infoflow" title="前往仓库" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    dolfly/infoflow
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="导航栏" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="InfoFlow Go SDK" class="md-nav__button md-logo" aria-label="InfoFlow Go SDK" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    InfoFlow Go SDK
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/dolfly/infoflow" title="前往仓库" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    dolfly/infoflow
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    首页
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    安装
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    快速开始
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    配置参考
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    配置参考
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="目录">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      目录
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. 配置优先级
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. 客户端配置
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="2. 客户端配置">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#21-infoflowconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.1 infoflow.Config
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#22-userconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.2 user.Config
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#23-infoflowrealtimeconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.3 infoflow.RealtimeConfig
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#24-websocketsessionoptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.4 websocket.SessionOptions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#25-webhookoptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.5 webhook.Options
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. 凭据、超时与重试
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-tls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. 代理与 TLS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-websocket" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. WebSocket 两阶段
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. 环境变量归属
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. 安全自检顺序
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. 排障
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    使用指南
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dynamic-card/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI 动态卡
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../API_REFERENCE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API 参考
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../faq/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    常见问题
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../TESTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    测试与验证
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/dolfly/infoflow/blob/main/CONTRACT.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    行为契约
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/dolfly/infoflow/blob/main/ARCHITECTURE.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    架构
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/dolfly/infoflow/blob/main/CHANGELOG.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    变更历史
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="目录">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      目录
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. 配置优先级
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. 客户端配置
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="2. 客户端配置">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#21-infoflowconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.1 infoflow.Config
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#22-userconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.2 user.Config
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#23-infoflowrealtimeconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.3 infoflow.RealtimeConfig
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#24-websocketsessionoptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.4 websocket.SessionOptions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#25-webhookoptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.5 webhook.Options
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. 凭据、超时与重试
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-tls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. 代理与 TLS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-websocket" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. WebSocket 两阶段
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. 环境变量归属
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. 安全自检顺序
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. 排障
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="go-sdk">Go SDK 配置参考<a class="headerlink" href="#go-sdk" title="Permanent link">&para;</a></h1>
+<p>本文只描述当前公开配置事实，不改变默认值、重试策略或运行时行为。内部环境专用地址不写入本文。</p>
+<h2 id="1">1. 配置优先级<a class="headerlink" href="#1" title="Permanent link">&para;</a></h2>
+<p>统一顺序是 <strong>显式配置 &gt; 环境变量 &gt; 默认值</strong>。SDK 只读取本文列出的三个环境变量；应用凭据和用户 token 必须由调用方显式传入。</p>
+<table>
+<thead>
+<tr>
+<th>入口</th>
+<th>显式配置</th>
+<th>环境变量</th>
+<th>默认值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAPI base</td>
+<td><code>Config.BaseURL</code></td>
+<td>无</td>
+<td><code>infoflow.DefaultBaseURL</code></td>
+</tr>
+<tr>
+<td>动态卡 base</td>
+<td>内部 transport 配置，aggregate Client 不暴露字段</td>
+<td><code>INFOFLOW_DYNAMIC_CARD_BASE_URL</code></td>
+<td>平台线上默认值</td>
+</tr>
+<tr>
+<td>WebSocket Phase 1 gateway</td>
+<td><code>websocket.SessionOptions.Gateway</code></td>
+<td><code>INFOFLOW_WS_GATEWAY</code></td>
+<td><code>infoflow-open-gateway.baidu.com</code></td>
+</tr>
+<tr>
+<td>WebSocket Phase 2 connect domain</td>
+<td><code>websocket.SessionOptions.ConnectDomain</code></td>
+<td><code>INFOFLOW_WS_CONNECT_DOMAIN</code></td>
+<td>不替换 Phase 2 域名</td>
+</tr>
+</tbody>
+</table>
+<p>时间字段使用 Go 零值表示采用默认值，负数会在本地校验时失败：</p>
+<ul>
+<li><code>Config.ConnectTimeout == 0</code>：10 秒。</li>
+<li><code>Config.RequestTimeout == 0</code>：30 秒。</li>
+<li><code>Config.TokenRefreshSkew == 0</code>：60 秒。</li>
+</ul>
+<h2 id="2">2. 客户端配置<a class="headerlink" href="#2" title="Permanent link">&para;</a></h2>
+<h3 id="21-infoflowconfig">2.1 <code>infoflow.Config</code><a class="headerlink" href="#21-infoflowconfig" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>必填</th>
+<th>默认值</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AppKey</code></td>
+<td><code>string</code></td>
+<td>是</td>
+<td>无</td>
+<td>应用 app key；空白会在 <code>NewClient</code> 本地返回 <code>ConfigError</code>。</td>
+</tr>
+<tr>
+<td><code>AppSecret</code></td>
+<td><code>string</code></td>
+<td>是</td>
+<td>无</td>
+<td>应用 app secret；只用于获取 app token，禁止写入日志。</td>
+</tr>
+<tr>
+<td><code>BaseURL</code></td>
+<td><code>string</code></td>
+<td>否</td>
+<td><code>infoflow.DefaultBaseURL</code></td>
+<td>OpenAPI base；必须是绝对 HTTP(S) URL，不能带 user info、query 或 fragment。显式设置后，Bot 日历/会议应用 profile 也会使用该值。</td>
+</tr>
+<tr>
+<td><code>AccessChannel</code></td>
+<td><code>string</code></td>
+<td>否</td>
+<td><code>go_sdk</code></td>
+<td>写入 <code>X-OP-ACCESS-CHANNEL</code>；显式值规范化为 <code>{prefix}_go_sdk</code>。</td>
+</tr>
+<tr>
+<td><code>ConnectTimeout</code></td>
+<td><code>time.Duration</code></td>
+<td>否</td>
+<td><code>10s</code></td>
+<td>SDK 自建 transport 的连接超时；负数非法。</td>
+</tr>
+<tr>
+<td><code>RequestTimeout</code></td>
+<td><code>time.Duration</code></td>
+<td>否</td>
+<td><code>30s</code></td>
+<td>每个 SDK 请求的 deadline；注入 <code>HTTPClient</code> 时仍生效。</td>
+</tr>
+<tr>
+<td><code>TokenRefreshSkew</code></td>
+<td><code>time.Duration</code></td>
+<td>否</td>
+<td><code>60s</code></td>
+<td>app token 提前刷新窗口；负数非法。</td>
+</tr>
+<tr>
+<td><code>HTTPClient</code></td>
+<td><code>*http.Client</code></td>
+<td>否</td>
+<td><code>nil</code></td>
+<td>非空时连接、代理、TLS 由调用方负责。</td>
+</tr>
+<tr>
+<td><code>Realtime</code></td>
+<td><code>infoflow.RealtimeConfig</code></td>
+<td>否</td>
+<td>零值</td>
+<td>实时事件诊断与错误回调。</td>
+</tr>
+<tr>
+<td><code>User</code></td>
+<td><code>user.Config</code></td>
+<td>否</td>
+<td>零值</td>
+<td>用户身份 token 与可选 profile base。</td>
+</tr>
+</tbody>
+</table>
+<h3 id="22-userconfig">2.2 <code>user.Config</code><a class="headerlink" href="#22-userconfig" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>必填</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Robot2CToken</code></td>
+<td><code>string</code></td>
+<td>视能力</td>
+<td>Robot2C 路由优先使用。</td>
+</tr>
+<tr>
+<td><code>UGateToken</code></td>
+<td><code>string</code></td>
+<td>视能力</td>
+<td>Robot2C 路由的回退 token；UGate 路由唯一使用的 token。</td>
+</tr>
+<tr>
+<td><code>Robot2CBaseURL</code></td>
+<td><code>string</code></td>
+<td>否</td>
+<td>留空使用 <code>user.DefaultRobot2CBaseURL</code>。</td>
+</tr>
+<tr>
+<td><code>CalendarBaseURL</code></td>
+<td><code>string</code></td>
+<td>否</td>
+<td>日历能力 base；留空使用 <code>user.DefaultUserCalendarBaseURL</code>。字段名与默认路径并非按名称一一对应，应按用途配置。</td>
+</tr>
+<tr>
+<td><code>MeetingBaseURL</code></td>
+<td><code>string</code></td>
+<td>否</td>
+<td>会议/Hub base；留空使用 <code>user.DefaultUserMeetingBaseURL</code>。字段名与默认路径并非按名称一一对应，应按用途配置。</td>
+</tr>
+</tbody>
+</table>
+<p>Robot2C 路由有 <code>Robot2CToken</code> 时先使用它，否则回退到 <code>UGateToken</code>；UGate 路由只接受 <code>UGateToken</code>。</p>
+<h3 id="23-infoflowrealtimeconfig">2.3 <code>infoflow.RealtimeConfig</code><a class="headerlink" href="#23-infoflowrealtimeconfig" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Observer</code></td>
+<td><code>events.Observer</code></td>
+<td>接收结构化 runtime diagnostic。</td>
+</tr>
+<tr>
+<td><code>Diagnostics</code></td>
+<td><code>events.DiagnosticHandler</code></td>
+<td>diagnostic handler，可与 <code>Observer</code> 同时设置。</td>
+</tr>
+<tr>
+<td><code>OnError</code></td>
+<td><code>events.ErrorHandler</code></td>
+<td>异步 runtime 错误回调。</td>
+</tr>
+</tbody>
+</table>
+<h3 id="24-websocketsessionoptions">2.4 <code>websocket.SessionOptions</code><a class="headerlink" href="#24-websocketsessionoptions" title="Permanent link">&para;</a></h3>
+<p><code>NewSession</code> 只校验并组装会话，<code>Connect</code> 才执行两阶段连接。</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>默认值</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Gateway</code></td>
+<td><code>infoflow-open-gateway.baidu.com</code></td>
+<td>Phase 1 端点分配网关；只接受 <code>domain</code> 或 <code>domain:port</code>，不带 scheme。</td>
+</tr>
+<tr>
+<td><code>ConnectDomain</code></td>
+<td>空</td>
+<td>Phase 2 连接域名替换；只接受 <code>domain</code> 或 <code>domain:port</code>。</td>
+</tr>
+<tr>
+<td><code>EndpointTimeout</code></td>
+<td><code>30s</code></td>
+<td>Phase 1 超时。</td>
+</tr>
+<tr>
+<td><code>ConnectTimeout</code></td>
+<td><code>30s</code></td>
+<td>Phase 2 超时。</td>
+</tr>
+<tr>
+<td><code>WriteTimeout</code></td>
+<td><code>10s</code></td>
+<td>写帧超时。</td>
+</tr>
+<tr>
+<td><code>ReconnectInterval</code></td>
+<td><code>120s</code></td>
+<td>重连间隔。</td>
+</tr>
+<tr>
+<td><code>HeartbeatInterval</code></td>
+<td><code>120s</code></td>
+<td>心跳间隔。</td>
+</tr>
+<tr>
+<td><code>MaxReconnectAttempts</code></td>
+<td><code>-1</code></td>
+<td>负一表示不设上限；小于负一非法。</td>
+</tr>
+<tr>
+<td><code>AutoAck</code></td>
+<td><code>true</code></td>
+<td>是否自动 ACK。</td>
+</tr>
+<tr>
+<td><code>AutoRegister</code></td>
+<td><code>true</code></td>
+<td>是否自动切换平台回调模式。</td>
+</tr>
+<tr>
+<td><code>AutoRegisterDelay</code></td>
+<td><code>1s</code></td>
+<td>首次连接后的注册延迟。</td>
+</tr>
+<tr>
+<td><code>XSource</code></td>
+<td><code>go_sdk</code></td>
+<td>握手 <code>X-Source</code>；显式值规范化为 <code>{prefix}_go_sdk</code>。</td>
+</tr>
+<tr>
+<td><code>HTTPClient</code></td>
+<td>Client 的 <code>HTTPClient</code></td>
+<td>端点分配和拨号使用的 HTTP client。</td>
+</tr>
+<tr>
+<td><code>Queues</code></td>
+<td>每类 <code>64</code></td>
+<td>控制、接收、发送、回调、写入队列容量；0 使用默认值，负数非法。</td>
+</tr>
+</tbody>
+</table>
+<h3 id="25-webhookoptions">2.5 <code>webhook.Options</code><a class="headerlink" href="#25-webhookoptions" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>默认值</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CheckToken</code></td>
+<td>空</td>
+<td>回调校验 token；为空时不校验 token。</td>
+</tr>
+<tr>
+<td><code>EncodingAESKey</code></td>
+<td>空</td>
+<td>43 字符回调 AES key；加密回调必须配置。</td>
+</tr>
+<tr>
+<td><code>TimestampTolerance</code></td>
+<td><code>5m</code></td>
+<td>时间戳容忍窗口；负数非法。</td>
+</tr>
+<tr>
+<td><code>MaxBodySize</code></td>
+<td><code>20 MiB</code></td>
+<td>原始请求体上限；超限返回 413。</td>
+</tr>
+<tr>
+<td><code>DedupeTTL</code></td>
+<td><code>5m</code></td>
+<td>去重记录保留时间。</td>
+</tr>
+<tr>
+<td><code>DedupeCapacity</code></td>
+<td><code>1000</code></td>
+<td>去重记录容量。</td>
+</tr>
+<tr>
+<td><code>Executor</code></td>
+<td>同步执行</td>
+<td>返回 <code>false</code> 时 receiver 返回 503。</td>
+</tr>
+</tbody>
+</table>
+<h2 id="3">3. 凭据、超时与重试<a class="headerlink" href="#3" title="Permanent link">&para;</a></h2>
+<ul>
+<li>机器人 app 身份和真实用户身份使用不同 token，不要混用。</li>
+<li>SDK 自动获取、缓存并提前 60 秒刷新 app token；用户 token 生命周期由调用方负责。</li>
+<li>SDK 不自动重试非幂等消息发送、动态卡发送/更新/ack。动态卡流式生命周期只处理契约允许的限流恢复。</li>
+<li>WebSocket 重连由 session 状态机负责，不是 HTTP 请求重试。</li>
+<li>凭据、回调密钥、一次性 WebSocket URL 和消息正文不得写入日志、commit 或工单。</li>
+</ul>
+<h2 id="4-tls">4. 代理与 TLS<a class="headerlink" href="#4-tls" title="Permanent link">&para;</a></h2>
+<p>SDK 没有 public proxy 字段。未注入 <code>HTTPClient</code> 时，SDK 克隆 <code>http.DefaultTransport</code>，由 Go 标准库解释 <code>HTTP_PROXY</code>、<code>HTTPS_PROXY</code>、<code>NO_PROXY</code>、<code>SSL_CERT_FILE</code> 和 <code>SSL_CERT_DIR</code>。注入 <code>HTTPClient</code> 后，连接池、代理、TLS 和 CA 均由调用方负责；SDK 仍施加 <code>RequestTimeout</code>。</p>
+<div class="highlight"><pre><span></span><code><span class="nx">transport</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">http</span><span class="p">.</span><span class="nx">DefaultTransport</span><span class="p">.(</span><span class="o">*</span><span class="nx">http</span><span class="p">.</span><span class="nx">Transport</span><span class="p">).</span><span class="nx">Clone</span><span class="p">()</span>
+<span class="nx">transport</span><span class="p">.</span><span class="nx">Proxy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">http</span><span class="p">.</span><span class="nx">ProxyURL</span><span class="p">(</span><span class="nx">proxyURL</span><span class="p">)</span>
+<span class="nx">transport</span><span class="p">.</span><span class="nx">TLSClientConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="nx">tls</span><span class="p">.</span><span class="nx">Config</span><span class="p">{</span><span class="nx">RootCAs</span><span class="p">:</span><span class="w"> </span><span class="nx">rootCAs</span><span class="p">}</span>
+
+<span class="nx">client</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">infoflow</span><span class="p">.</span><span class="nx">NewClient</span><span class="p">(</span><span class="nx">infoflow</span><span class="p">.</span><span class="nx">Config</span><span class="p">{</span>
+<span class="w">    </span><span class="nx">AppKey</span><span class="p">:</span><span class="w">     </span><span class="nx">os</span><span class="p">.</span><span class="nx">Getenv</span><span class="p">(</span><span class="s">"INFOFLOW_APP_KEY"</span><span class="p">),</span>
+<span class="w">    </span><span class="nx">AppSecret</span><span class="p">:</span><span class="w">  </span><span class="nx">os</span><span class="p">.</span><span class="nx">Getenv</span><span class="p">(</span><span class="s">"INFOFLOW_APP_SECRET"</span><span class="p">),</span>
+<span class="w">    </span><span class="nx">HTTPClient</span><span class="p">:</span><span class="w"> </span><span class="o">&amp;</span><span class="nx">http</span><span class="p">.</span><span class="nx">Client</span><span class="p">{</span><span class="nx">Transport</span><span class="p">:</span><span class="w"> </span><span class="nx">transport</span><span class="p">},</span>
+<span class="p">})</span>
+</code></pre></div>
+<h2 id="5-websocket">5. WebSocket 两阶段<a class="headerlink" href="#5-websocket" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Phase 1 使用 app key/secret 请求 <code>https://&lt;Gateway&gt;/open/ws/endpoint</code>，获得一次性 URL 和服务端策略。</li>
+<li>Phase 2 连接一次性 URL；设置 <code>ConnectDomain</code> 时只替换连接域名，用于代理、专线或自建网关。</li>
+</ol>
+<p><code>Gateway</code> 决定去哪里申请端点，<code>ConnectDomain</code> 决定长连接实际连接哪个域名。两者都只接受域名或 <code>domain:port</code>，带 scheme、路径或 query 会本地报错。</p>
+<h2 id="6">6. 环境变量归属<a class="headerlink" href="#6" title="Permanent link">&para;</a></h2>
+<p>SDK 运行时只读取：</p>
+<table>
+<thead>
+<tr>
+<th>变量</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>INFOFLOW_DYNAMIC_CARD_BASE_URL</code></td>
+<td>动态卡 base 覆盖。</td>
+</tr>
+<tr>
+<td><code>INFOFLOW_WS_GATEWAY</code></td>
+<td>WebSocket Phase 1 gateway 覆盖。</td>
+</tr>
+<tr>
+<td><code>INFOFLOW_WS_CONNECT_DOMAIN</code></td>
+<td>WebSocket Phase 2 连接域名覆盖。</td>
+</tr>
+</tbody>
+</table>
+<p>以下变量不会被 SDK 自动读取：<code>INFOFLOW_BASE_URL</code>、<code>INFOFLOW_ACCESS_CHANNEL</code>、<code>INFOFLOW_ROBOT2C_BASE_URL</code>。示例程序可以读取 <code>INFOFLOW_APP_KEY</code>、<code>INFOFLOW_APP_SECRET</code>、<code>INFOFLOW_GROUP_ID</code>、<code>INFOFLOW_WEBHOOK_*</code> 等变量，但必须显式传给 SDK 配置。</p>
+<h2 id="7">7. 安全自检顺序<a class="headerlink" href="#7" title="Permanent link">&para;</a></h2>
+<ol>
+<li>用 <code>NewClient</code> 完成本地配置校验；该调用不会发起网络请求。</li>
+<li>先调用只读接口，例如 <code>client.Bot.IM.Message.ListGroupMessages</code>。</li>
+<li>只读调用成功后再执行发送、撤回、创建资源等写操作。</li>
+<li>写操作使用可丢弃的测试资源，并由业务层准备幂等键或人工确认。</li>
+</ol>
+<h2 id="8">8. 排障<a class="headerlink" href="#8" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>现象</th>
+<th>优先检查</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AppKey</code> / <code>AppSecret: must not be blank</code></td>
+<td>凭据是否已显式传入 Config。</td>
+</tr>
+<tr>
+<td>连接超时或 DNS 失败</td>
+<td>当前网络是否能访问配置的 OpenAPI base。</td>
+</tr>
+<tr>
+<td>401 或 token 获取失败</td>
+<td>app key/secret、应用权限、出口网络和代理；不要打印 secret。</td>
+</tr>
+<tr>
+<td>动态卡仍访问默认域名</td>
+<td>动态卡不读取 <code>Config.BaseURL</code>，检查 <code>INFOFLOW_DYNAMIC_CARD_BASE_URL</code>。</td>
+</tr>
+<tr>
+<td>WebSocket 握手失败</td>
+<td><code>Gateway</code> / <code>ConnectDomain</code> 是否误写了 scheme、路径或 query。</td>
+</tr>
+<tr>
+<td>WebSocket 已连接但收不到事件</td>
+<td><code>Connect</code> 后自动注册是否成功，以及事件名是否匹配。</td>
+</tr>
+<tr>
+<td>WebSocket 代理失败</td>
+<td>是否通过 <code>SessionOptions.HTTPClient</code> 注入代理 transport。</td>
+</tr>
+<tr>
+<td>TLS unknown authority</td>
+<td>未注入 client 时设置系统 CA 环境变量；注入后配置 <code>RootCAs</code>。</td>
+</tr>
+<tr>
+<td>Webhook 400 unsupported content type</td>
+<td>是否把框架解析前的原始 body 和 header 交给 receiver。</td>
+</tr>
+<tr>
+<td>Webhook 验签失败</td>
+<td><code>CheckToken</code> / <code>EncodingAESKey</code> 是否与平台一致，AES key 是否为 43 字符。</td>
+</tr>
+<tr>
+<td>日历/会议请求域名不符合预期</td>
+<td>按能力用途配置 <code>CalendarBaseURL</code> / <code>MeetingBaseURL</code>，不要按字段名猜。</td>
+</tr>
+<tr>
+<td>写操作超时后重复执行</td>
+<td>SDK 不自动重试；业务层先确认第一次请求结果。</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  回到页面顶部
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.highlight", "search.suggest"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "\u5df2\u590d\u5236", "clipboard.copy": "\u590d\u5236", "search.result.more.one": "\u5728\u8be5\u9875\u4e0a\u8fd8\u6709 1 \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.more.other": "\u5728\u8be5\u9875\u4e0a\u8fd8\u6709 # \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.none": "\u6ca1\u6709\u627e\u5230\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.one": "\u627e\u5230 1 \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.other": "# \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.placeholder": "\u952e\u5165\u4ee5\u5f00\u59cb\u641c\u7d22", "search.result.term.missing": "\u7f3a\u5c11", "select.version": "\u9009\u62e9\u5f53\u524d\u7248\u672c"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
