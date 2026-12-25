@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add a public configuration reference covering client options, environment
+  variable ownership, proxy/TLS injection, WebSocket phases, and safe
+  troubleshooting guidance. Documentation only: no runtime, public API, or
+  dependency changes.
+
 ## v0.2.2 - 2026-11-18
 
 - Restructure documentation: `README.md` is now a concise entry point, and the

@@ -319,6 +319,7 @@ func TestDefaultExcludesCoverInternalMaterial(t *testing.T) {
 	}
 	for _, want := range []string{
 		"docs/internal",
+		"examples/config-internal-domain",
 		"go.env",
 		"ci.yml",
 		".claude",

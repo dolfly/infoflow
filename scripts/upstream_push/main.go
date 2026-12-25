@@ -40,7 +40,7 @@ const (
 // defaultExcludes removes iCode-only material from the GitHub mirror: internal
 // release docs, the internal Go proxy environment, the internal CI config, the
 // agent/review guide, and worker evidence. They stay in the iCode trunk.
-const defaultExcludes = "docs/internal,go.env,ci.yml,.claude,.sdk-factory,.sdk-release,.sdk-test,scripts/regression_test"
+const defaultExcludes = "docs/internal,examples/config-internal-domain,go.env,ci.yml,.claude,.sdk-factory,.sdk-release,.sdk-test,scripts/regression_test"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {

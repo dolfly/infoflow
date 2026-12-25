@@ -29,7 +29,11 @@ const (
 type Config struct {
 	AppKey    string
 	AppSecret string
-	BaseURL   string
+	// BaseURL overrides the OpenAPI base. When blank it defaults to
+	// DefaultBaseURL; when set (even to the default value) the same value is
+	// also used by the Bot calendar/meeting application profile. It must be an
+	// absolute HTTP(S) URL without user info, query, or fragment.
+	BaseURL string
 	// AccessChannel is the source prefix sent in the X-OP-ACCESS-CHANNEL
 	// header on every HTTP request (including the app token request). When
 	// blank it defaults to "go_sdk"; explicit values normalize to
@@ -40,7 +44,9 @@ type Config struct {
 	TokenRefreshSkew time.Duration
 	HTTPClient       *http.Client
 	Realtime         RealtimeConfig
-	User             user.Config
+	// User configures user-identity tokens and optional profile bases. Blank
+	// bases fall back to the documented user defaults.
+	User user.Config
 }
 
 // RealtimeConfig configures only the additive T4 runtime. Existing L1 calls

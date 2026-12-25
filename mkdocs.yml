@@ -38,6 +38,7 @@ nav:
   - 首页: index.md
   - 安装: install.md
   - 快速开始: quickstart.md
+  - 配置参考: configuration.md
   - 使用指南: usage.md
   - AI 动态卡: dynamic-card.md
   - API 参考: API_REFERENCE.md

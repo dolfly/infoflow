@@ -52,7 +52,8 @@ func main() {
 | 主题 | 文档 |
 |-|-|
 | 安装与版本选择 | [install.md](install.md) |
-| 快速开始：建 Client、发消息、收事件 | [quickstart.md](quickstart.md) |
+| 快速开始：只读验证、收事件、再发送 | [quickstart.md](quickstart.md) |
+| 配置参考：默认值、环境变量、代理/TLS | [configuration.md](configuration.md) |
 | 常用能力与限制 | [usage.md](usage.md) |
 | AI 动态卡 | [dynamic-card.md](dynamic-card.md) |
 | 完整 API 参考 | [API_REFERENCE.md](API_REFERENCE.md) |

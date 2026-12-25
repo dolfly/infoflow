@@ -19,7 +19,15 @@ const (
 	DefaultUserMeetingBaseURL  = core.DefaultUserMeetingBaseURL
 )
 
+// Config configures user-identity credentials and optional profile bases.
+// Blank bases fall back to DefaultRobot2CBaseURL, DefaultUserCalendarBaseURL,
+// and DefaultUserMeetingBaseURL. Note that CalendarBaseURL should be read as
+// the calendar capability base (defaults to the meeting-agent path) and
+// MeetingBaseURL as the meeting/Hub base (defaults to calendar/openclaw); the
+// field names and default paths are intentionally not aligned.
 type Config struct {
+	// Robot2CToken is preferred for Robot2C routes; UGateToken is the fallback
+	// for those routes and the only token used by UGate routes.
 	Robot2CToken    string
 	UGateToken      string
 	Robot2CBaseURL  string
