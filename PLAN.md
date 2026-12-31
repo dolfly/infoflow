@@ -38,7 +38,7 @@ delivery record is [story/002-realtime-runtime.md](story/002-realtime-runtime.md
   challenge, decrypted/deduped routed event, and callback-mode restoration.
 - [ ] Record route-level smoke evidence and promote beyond `local_validated`
   only if every required route passes.
-- [ ] Define remote/review and manual release metadata in a separate task.
+- [x] Define remote/review and manual release metadata in a separate task.
 
 No live smoke, remote, push, tag, publish, or release action is part of the
 local T4 implementation. Callback-mode smoke MUST run sequentially and restore
