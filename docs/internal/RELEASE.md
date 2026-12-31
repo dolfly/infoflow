@@ -172,7 +172,109 @@ Go 用 semver 预发布标识区分通道：两条通道共用同一个 iCode �
   worktree 并推送 `upstream`，属于发布动作，需由人确认。
 - 由人决定并执行：版本号与发布时机、`git tag` / `git push origin <tag>`、
   `scripts/upstream_push -push`、`CHANGELOG.md` 与 release note、必要时流转 iCafe 卡片状态。
-- 发布前人工确认项：tag 版本号与发布时机；`CHANGELOG.md` / release note 是否同步；
-  GitHub 镜像是否已从主干重新生成；`mkdocs build` 是否通过、`gh-pages` 是否已更新；
+- 发布前逐项确认：见下一节「发布前 review checklist」；tag 版本号与发布时机、
+  `CHANGELOG.md` / release note 是否同步、GitHub 镜像是否已从主干重新生成、
+  `mkdocs build` 是否通过、`gh-pages` 是否已更新，均在其中。
   若未来出现厂内 Go 模块镜像需求，需要重新评估本文档
   （当前平台事实来源中没有 Go 私服上传途径）。
+
+## 发布前 review checklist
+
+每次发布前，发布负责人（人）按下列清单逐项确认；任一未通过即不进入打 tag / 推送环节。
+
+### 代码与契约
+
+- [ ] 本次发布范围的改动已通过 CR review，且仅包含该范围的变更，无顺手重构、依赖升级或格式 churn。
+- [ ] `CONTRACT.md` 公开契约无未声明的 breaking change；若存在 breaking change，版本号按 semver 相应提升。
+- [ ] `go.mod` 依赖与 `CONTRACT.md` 批准的依赖一致（仅 `github.com/coder/websocket`、
+  `google.golang.org/protobuf`），无新增运行时依赖。
+- [ ] `go.mod` 的 `module` 行仍是 iCode 路径（`icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk`），
+  未被手工改写为 GitHub 路径。
+
+### 本地验证
+
+- [ ] `gofmt -l .` 无输出，`git diff --check` 无输出。
+- [ ] `GOTOOLCHAIN=local go vet ./...` 通过。
+- [ ] `GOTOOLCHAIN=local go test ./...` 通过。
+- [ ] `GOTOOLCHAIN=local go test -race ./...` 通过（在 Go 1.25.x 与 1.26.x 两个受支持工具链上）。
+- [ ] `go run ./scripts/layout_check` 通过（identity-first 包与 wire-name 边界检查）。
+
+### 文档与安全
+
+- [ ] `CHANGELOG.md` 已记录本次版本全部变更，`Unreleased` 段已清空或提升为版本号。
+- [ ] `README.md` 的当前版本号与本次发布一致。
+- [ ] 公开文档（`docs/` 下、不含 `internal/`）不包含内部路径、凭据、token、回调密钥或消息正文。
+- [ ] `docs/internal/` 内容不会进入公开文档站（`mkdocs.yml` 已 `exclude_docs: internal/*`）
+  或 GitHub 镜像（`scripts/upstream_push` 默认排除）。
+
+### 发布前置
+
+- [ ] 版本号、tag 形态（正式 `vX.Y.Z` 或 beta `vX.Y.Z-beta.N`）与发布时机已由 owner 确认。
+- [ ] 该版本的必需线上 smoke（Webhook / WebSocket，owner 批准）已按 `REGRESSION.md` 完成并记录证据；
+  未完成时版本只能标 `local_validated` / `blocked_needs_smoke`。
+- [ ] 回滚方案已明确（见下一节「手工发布步骤与回滚点」）。
+
+## 手工发布步骤与回滚点
+
+以下是一次完整发布（iCode tag + GitHub 镜像 + 文档站）的顺序步骤。每步末尾标注该步的
+回滚点；「回滚」指撤销或修正该步已经产生的对外影响。
+
+### 步骤 0 — 前置：本地全绿 + review checklist 通过
+
+- 执行上面的 checklist 与本地验证，全部通过后再继续。
+- **回滚点**：尚未产生任何对外副作用，直接停止即可。
+
+### 步骤 1 — 更新变更记录并合入主干
+
+- 更新 `CHANGELOG.md` / release note，提交并合入 iCode CR → master。
+- **回滚点**：未打 tag 前，可用 `git revert` 或修正后重新提交；对消费者无影响。
+
+### 步骤 2 — 打 iCode semver tag
+
+- 在主干目标 revision 上执行：
+
+  ```bash
+  git tag vX.Y.Z        # 或 vX.Y.Z-beta.N / vX.Y.Z-rc.N
+  git push origin vX.Y.Z
+  ```
+
+- **回滚点（关键）**：tag 一旦推送即对厂内消费者生效，且 semver tag 不可重写/删除。
+  - 未推送前：本地 `git tag -d vX.Y.Z` 后重新打。
+  - 已推送后：只能发新版本 `vX.Y.(Z+1)`（必要时 `vX.(Y+1).0`）修正；移动或覆盖 tag
+    会让消费者的 `go.sum` 校验失败。
+
+### 步骤 3 — 生成并发布 GitHub 镜像
+
+- 先 dry run 确认改写清单，再实际发布：
+
+  ```bash
+  go run ./scripts/upstream_push            # dry run：只打印改写/删除文件
+  go run ./scripts/upstream_push -push      # 生成镜像并 --force-with-lease 覆盖 upstream/main
+  ```
+
+- **回滚点**：`upstream/main` 是派生内容，可随时从正确的主干 revision 重新生成。
+  - 内容错误：用 `go run ./scripts/upstream_push -from <good-sha> -push` 重新生成覆盖。
+  - 远端并发改动：`--force-with-lease` 会让 push 失败而非静默覆盖；先 `git fetch upstream` 再重试。
+  - 重写历史后仍需保留的已发布 tag / GitHub Release 必须一并移动到新的镜像提交。
+
+### 步骤 4 — 文档站发布
+
+- 推送 `upstream/main` 后，`.github/workflows/docs.yml` 自动执行 `mkdocs build` 并发布到 `gh-pages`。
+- **回滚点**：`gh-pages` 由工作流维护，禁止手工提交；修正 `main` 后重新触发工作流即覆盖。
+  GitHub Pages 需在 Settings → Pages 选择 `gh-pages` 分支后才会对外生效。
+
+### 步骤 5 — 验证发布
+
+- 厂内消费者：`go get icode.baidu.com/baidu/baidu-hi/infoflow-go-sdk@vX.Y.Z`
+- GitHub 消费者：`go get github.com/dolfly/infoflow@vX.Y.Z`
+- **回滚点**：本步为只读验证，无副作用。
+
+### 回滚点速查
+
+| 发布产物 | 是否可回滚 | 回滚方式 |
+|-|-|-|
+| 主干代码（未打 tag） | 可 | `git revert` / 修正后重新提交 |
+| iCode semver tag | 否（不可重写） | 发新版本 `vX.Y.(Z+1)` |
+| GitHub 镜像 `upstream/main` | 可（派生内容） | `upstream_push -from <good-sha> -push` 重新生成 |
+| `gh-pages` 文档站 | 可（派生内容） | 修正 `main` 后重新触发 docs 工作流 |
+| `CHANGELOG.md` / release note | 可（未打 tag 前） | 修正提交 |
