@@ -16,10 +16,11 @@
 - WebSocket：`NewSession` 后再调 `session.Connect(ctx)` 才连接并自动注册。
 
 日志只打印 `event.Type`、`event.MessageType` 这类分类字段；正文、凭据与回调密钥都不要落日志。
+事件路由矩阵与 Webhook / WebSocket 两种模式的完整用法见[实时能力](realtime.md)。
 
 ## WebSocket 连不上或收不到事件
 
-`Gateway` 与 `ConnectDomain` 只接受 `domain` 或 `domain:port`，不要带 `https://`、路径或 query。连接成功后还要确认自动注册成功，并核对事件名。代理或自定义 CA 通过 `SessionOptions.HTTPClient` 注入。
+`Gateway` 与 `ConnectDomain` 只接受 `domain` 或 `domain:port`，不要带 `https://`、路径或 query。连接成功后还要确认自动注册成功，并核对事件名。代理或自定义 CA 通过 `SessionOptions.HTTPClient` 注入。协议、心跳 / 重连 / ACK 与排障表见[实时能力](realtime.md)。
 
 ## Webhook 返回 400、401 或 413
 

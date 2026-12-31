@@ -46,6 +46,7 @@ func main() {
 | 快速开始：只读验证、收事件、再发送 | [docs/quickstart.md](docs/quickstart.md) |
 | 配置参考：默认值、环境变量、代理/TLS | [docs/configuration.md](docs/configuration.md) |
 | 常用能力与限制 | [docs/usage.md](docs/usage.md) |
+| 实时能力（Events / Webhook / WebSocket） | [docs/realtime.md](docs/realtime.md) |
 | AI 动态卡 | [docs/dynamic-card.md](docs/dynamic-card.md) |
 | 完整 API 参考 | [docs/API_REFERENCE.md](docs/API_REFERENCE.md) |
 | 常见问题 | [docs/faq.md](docs/faq.md) |

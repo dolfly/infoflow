@@ -101,6 +101,7 @@ log.Println(result.MessageKey)
 ## 下一步
 
 - [配置参考](configuration.md)
+- [实时能力（Events / Webhook / WebSocket）](realtime.md)
 - [常用能力与限制](usage.md)
 - [AI 动态卡](dynamic-card.md)
 - [完整 API 参考](API_REFERENCE.md)

@@ -40,6 +40,7 @@ nav:
   - 快速开始: quickstart.md
   - 配置参考: configuration.md
   - 使用指南: usage.md
+  - 实时能力: realtime.md
   - AI 动态卡: dynamic-card.md
   - API 参考: API_REFERENCE.md
   - 常见问题: faq.md

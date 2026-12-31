@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add a public realtime reference (`docs/realtime.md`) covering the fix-only
+  unique event-receive runtime: Webhook / WebSocket modes, event routing and
+  content distribution, the protobuf Frame codec, heartbeat / reconnect / ACK,
+  the bot-only event-receive boundary, and troubleshooting. Documentation
+  only: no runtime, public API, or dependency changes.
+
 - Add a public configuration reference covering client options, environment
   variable ownership, proxy/TLS injection, WebSocket phases, and safe
   troubleshooting guidance. Documentation only: no runtime, public API, or
