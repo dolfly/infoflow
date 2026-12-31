@@ -1,0 +1,1644 @@
+
+<!doctype html>
+<html lang="zh" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="InfoFlow OpenAPI 的 Go 客户端">
+      
+      
+      
+        <link rel="canonical" href="https://dolfly.github.io/infoflow/realtime/">
+      
+      
+        <link rel="prev" href="../usage/">
+      
+      
+        <link rel="next" href="../dynamic-card/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>实时能力 - InfoFlow Go SDK</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#events-webhook-websocket" class="md-skip">
+          跳转至
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="页眉">
+    <a href=".." title="InfoFlow Go SDK" class="md-header__button md-logo" aria-label="InfoFlow Go SDK" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            InfoFlow Go SDK
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              实时能力
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到深色模式"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="切换到深色模式" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到浅色模式"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="切换到浅色模式" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="搜索" placeholder="搜索" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="查找">
+        
+        <button type="reset" class="md-search__icon md-icon" title="清空当前内容" aria-label="清空当前内容" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            正在初始化搜索引擎
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/dolfly/infoflow" title="前往仓库" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    dolfly/infoflow
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="导航栏" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="InfoFlow Go SDK" class="md-nav__button md-logo" aria-label="InfoFlow Go SDK" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    InfoFlow Go SDK
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/dolfly/infoflow" title="前往仓库" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    dolfly/infoflow
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    首页
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    安装
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    快速开始
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    配置参考
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    使用指南
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    实时能力
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    实时能力
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="目录">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      目录
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        快速开始
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="快速开始">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#websocket_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        方式一：WebSocket（无公网回调地址）
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#webhook-http" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        方式二：Webhook（已有 HTTP 服务）
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        事件路由与内容分发
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="事件路由与内容分发">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        双身份澄清
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        路由矩阵
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#handler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        类型化 handler
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#webhook" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Webhook 接收
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Webhook 接收">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#challenge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        验签（challenge）
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        加密回调
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        去重与背压
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        注册
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        响应码
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#websocket" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WebSocket 接收
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="WebSocket 接收">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        两阶段
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#protobuf-frame" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        protobuf Frame
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_8" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        心跳
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_9" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        重连
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ack" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ACK
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_10" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        自动注册
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        安全与边界
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        排障
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dynamic-card/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI 动态卡
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../API_REFERENCE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API 参考
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../faq/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    常见问题
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../TESTING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    测试与验证
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/dolfly/infoflow/blob/main/CONTRACT.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    行为契约
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/dolfly/infoflow/blob/main/ARCHITECTURE.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    架构
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/dolfly/infoflow/blob/main/CHANGELOG.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    变更历史
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="目录">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      目录
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        快速开始
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="快速开始">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#websocket_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        方式一：WebSocket（无公网回调地址）
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#webhook-http" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        方式二：Webhook（已有 HTTP 服务）
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        事件路由与内容分发
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="事件路由与内容分发">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        双身份澄清
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        路由矩阵
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#handler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        类型化 handler
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#webhook" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Webhook 接收
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Webhook 接收">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#challenge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        验签（challenge）
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        加密回调
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        去重与背压
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        注册
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        响应码
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#websocket" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WebSocket 接收
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="WebSocket 接收">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        两阶段
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#protobuf-frame" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        protobuf Frame
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_8" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        心跳
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_9" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        重连
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ack" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ACK
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_10" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        自动注册
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        安全与边界
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        排障
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="events-webhook-websocket">实时能力（Events / Webhook / WebSocket）<a class="headerlink" href="#events-webhook-websocket" title="Permanent link">&para;</a></h1>
+<p>本文是 infoflow fork 相对官方 InfoFlow OpenAPI SDK 的 <strong>fix-only 独有功能</strong>专门文档，
+覆盖事件接收（Webhook / WebSocket）、事件路由与内容分发、protobuf Frame 编解码、心跳 /
+重连 / ACK 机制，以及若干与官方文档不一致的独有行为。官方没有这些能力的等价文档，本文
+就是本仓库对这些行为的唯一说明。</p>
+<p>阅读顺序建议：先按<a href="#quickstart">快速开始</a>跑通一种接收模式，再按需读
+<a href="#routing">事件路由</a>、<a href="#webhook">Webhook 接收</a>或
+<a href="#websocket">WebSocket 接收</a>，出问题时看<a href="#troubleshooting">排障</a>。</p>
+<h2 id="quickstart">快速开始<a class="headerlink" href="#quickstart" title="Permanent link">&para;</a></h2>
+<p>事件接收统一通过 <code>client.Bot.Events</code> 注册 handler，Webhook 与 WebSocket 两种模式共用同一
+个 dispatcher。handler 签名为 <code>func(context.Context, events.Event) error</code>；<code>Event</code> 只暴露
+分类字段，正文走 <code>Payload()</code> / <code>RawPayload()</code> 防御性拷贝，不能直接读结构体内部字段。</p>
+<div class="highlight"><pre><span></span><code><span class="nx">handler</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="kd">func</span><span class="p">(</span><span class="nx">ctx</span><span class="w"> </span><span class="nx">context</span><span class="p">.</span><span class="nx">Context</span><span class="p">,</span><span class="w"> </span><span class="nx">event</span><span class="w"> </span><span class="nx">events</span><span class="p">.</span><span class="nx">Event</span><span class="p">)</span><span class="w"> </span><span class="kt">error</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Println</span><span class="p">(</span><span class="nx">event</span><span class="p">.</span><span class="nx">Type</span><span class="p">,</span><span class="w"> </span><span class="nx">event</span><span class="p">.</span><span class="nx">MessageType</span><span class="p">)</span><span class="w"> </span><span class="c1">// 只打印分类字段</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="kc">nil</span>
+<span class="p">}</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">Bot</span><span class="p">.</span><span class="nx">Events</span><span class="p">.</span><span class="nx">On</span><span class="p">(</span><span class="s">"private.text"</span><span class="p">,</span><span class="w"> </span><span class="nx">handler</span><span class="p">);</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+</code></pre></div>
+<h3 id="websocket_1">方式一：WebSocket（无公网回调地址）<a class="headerlink" href="#websocket_1" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="nx">session</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">Bot</span><span class="p">.</span><span class="nx">WebSocket</span><span class="p">.</span><span class="nx">NewSession</span><span class="p">(</span><span class="nx">websocket</span><span class="p">.</span><span class="nx">SessionOptions</span><span class="p">{})</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">Connect</span><span class="p">(</span><span class="nx">ctx</span><span class="p">);</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+<span class="k">defer</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">Disconnect</span><span class="p">(</span><span class="nx">context</span><span class="p">.</span><span class="nx">Background</span><span class="p">())</span>
+
+<span class="c1">// 自动注册默认开启，但仍建议等注册结果确认平台已切到 WebSocket 模式。</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">session</span><span class="p">.</span><span class="nx">WaitRegistration</span><span class="p">(</span><span class="nx">ctx</span><span class="p">);</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+</code></pre></div>
+<h3 id="webhook-http">方式二：Webhook（已有 HTTP 服务）<a class="headerlink" href="#webhook-http" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="nx">receiver</span><span class="p">,</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">Bot</span><span class="p">.</span><span class="nx">Webhook</span><span class="p">.</span><span class="nx">NewReceiver</span><span class="p">(</span><span class="nx">webhook</span><span class="p">.</span><span class="nx">Options</span><span class="p">{</span>
+<span class="w">    </span><span class="nx">CheckToken</span><span class="p">:</span><span class="w">     </span><span class="s">"your-check-token"</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">EncodingAESKey</span><span class="p">:</span><span class="w"> </span><span class="s">"your-43-char-aes-key"</span><span class="p">,</span>
+<span class="p">})</span>
+<span class="k">if</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">log</span><span class="p">.</span><span class="nx">Fatal</span><span class="p">(</span><span class="nx">err</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="c1">// 在 HTTP handler 里，把框架解析前的原始字节交给 receiver：</span>
+<span class="c1">// resp := receiver.Handle(r.Context(), webhook.Request{</span>
+<span class="c1">//     Method:  r.Method,</span>
+<span class="c1">//     Query:   r.URL.Query(),</span>
+<span class="c1">//     Headers: r.Header,</span>
+<span class="c1">//     Body:    rawBody, // 必须是网络收到的完整原始字节</span>
+<span class="c1">// })</span>
+<span class="c1">// 再按 resp.Status / resp.Body 写回 HTTP 响应。</span>
+</code></pre></div>
+<p>两种模式的构造（<code>NewSession</code> / <code>NewReceiver</code>）都只做本地校验，不发起网络请求；真正联网
+发生在 <code>Connect</code>（WebSocket）与 <code>Handle</code>（Webhook）。</p>
+<h2 id="routing">事件路由与内容分发<a class="headerlink" href="#routing" title="Permanent link">&para;</a></h2>
+<h3 id="_1">双身份澄清<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h3>
+<p>infoflow 面向 bot / user 双身份，但 <strong>事件接收是 bot 身份能力</strong>：<code>client.Bot.Events</code>、
+<code>client.Bot.Webhook</code>、<code>client.Bot.WebSocket</code> 都挂在 bot 一侧。<code>client.User</code>（用户身份）只
+提供请求式能力（IM / 日历 / 会议），<strong>不接收任何事件推送</strong>。需要接收如流事件的场景请用
+bot 身份，不要尝试在 user 身份上注册事件 handler。</p>
+<h3 id="_2">路由矩阵<a class="headerlink" href="#_2" title="Permanent link">&para;</a></h3>
+<p>dispatcher 对协议开放的 payload 做归一化分类，按固定顺序匹配路由（归一化小写；群系统
+事件去掉前导 <code>GROUP_</code>）。下表是规范路由顺序：</p>
+<table>
+<thead>
+<tr>
+<th>输入类别</th>
+<th>匹配路由（按顺序）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单聊消息，类型 <code>t</code></td>
+<td><code>private.t</code> → <code>t</code> → <code>private.*</code> → <code>*</code></td>
+</tr>
+<tr>
+<td>群消息，类型 <code>t</code></td>
+<td><code>group.t</code> → <code>t</code> → <code>group.*</code> → <code>*</code></td>
+</tr>
+<tr>
+<td>单聊 / 群消息，类型存在但为空</td>
+<td>群 <code>group.*</code> / 单聊 <code>private.*</code> → <code>*</code></td>
+</tr>
+<tr>
+<td>单聊消息，类型缺失</td>
+<td>不分发</td>
+</tr>
+<tr>
+<td>群系统事件 <code>E</code></td>
+<td><code>group.event.e</code> → <code>group.event.*</code> → <code>*</code></td>
+</tr>
+<tr>
+<td>trigger 类型 <code>T</code></td>
+<td><code>trigger.t</code> → <code>trigger.*</code> → <code>*</code></td>
+</tr>
+<tr>
+<td>auth / interaction / summary / 其它事件命名空间 <code>E</code></td>
+<td><code>event.e</code> → <code>event.*</code> → <code>*</code></td>
+</tr>
+<tr>
+<td>直发 / 生命周期路由 <code>R</code></td>
+<td><code>R</code> → <code>*</code>（<code>R == "*"</code> 时只调一次 <code>*</code>）</td>
+</tr>
+</tbody>
+</table>
+<p>已支持的归一化消息类型：单聊 <code>text</code> / <code>image</code> / <code>file</code> / <code>richtext</code> / <code>markdown</code> /
+<code>voice</code>；群 <code>text</code> / <code>image</code> / <code>file</code> / <code>richtext</code> / <code>markdown</code> / <code>mixed</code> / <code>voice</code>；群
+生命周期 / 菜单 / 表情事件；auth 成功 / 拒绝；interaction submit；消息摘要；trigger 大小写
+变体。</p>
+<ul>
+<li><code>On</code> 按注册顺序持续监听；<code>Once</code> 首次调用前移除；<code>Off</code> 按原 handler 函数值移除。注册与
+  分发并发安全，handler 在 registry 锁外执行，单个 handler 报错不阻断后续 handler。</li>
+<li>校验挑战流量（Webhook 的 echostr）是验签流量，<strong>不会被分发</strong>。</li>
+<li>生命周期路由由 WebSocket 会话直发：<code>connected</code>、<code>disconnected</code>、<code>error</code>、<code>response</code>、
+  <code>heartbeat</code>。</li>
+</ul>
+<h3 id="handler">类型化 handler<a class="headerlink" href="#handler" title="Permanent link">&para;</a></h3>
+<p>除通用 <code>On</code> 外，dispatcher 为高频事件提供类型化入口，返回幂等清理函数：</p>
+<ul>
+<li><code>OnSummary(route, options, handler)</code>：把摘要事件归一化为 <code>SummaryEventResult</code>；默认
+  不保留原始 payload（<code>IncludeRaw: true</code> 才保留）。</li>
+<li><code>OnInteractionSubmit(handler)</code>：为 <code>event.interaction_submit</code> 安装 handler，接收
+  <code>InteractionSubmitEvent</code>。</li>
+<li><code>OnCardEvent(handler)</code>：为 <code>event.interactive_msg_card_event</code> 安装 handler，接收
+  <code>dynamiccard.CardEvent</code>；卡片交互事件在 Webhook 与 WebSocket 两种模式下都能收到。</li>
+</ul>
+<p>动态卡事件的发送 / 更新 / 回执见 <a href="../dynamic-card/">AI 动态卡</a>。</p>
+<h2 id="webhook">Webhook 接收<a class="headerlink" href="#webhook" title="Permanent link">&para;</a></h2>
+<p><code>receiver.Handle</code> 接收框架无关的 <code>webhook.Request</code>（method / query / headers / 原始 body
+字节），返回 <code>Response{Status, Body}</code>，由框架适配器写回。SDK 不依赖任何 HTTP 框架。</p>
+<h3 id="challenge">验签（challenge）<a class="headerlink" href="#challenge" title="Permanent link">&para;</a></h3>
+<p>对表单 challenge 流量，期望签名是 <code>rn + timestamp + checkToken</code> 的<strong>小写</strong> MD5；表单值
+优先于 query 值；时间戳秒 / 毫秒均可，落在配置容忍窗口内（默认 5 分钟）；比较用
+timing-safe 方式。缺 token、时间戳无效 / 过期、签名不符返回 403。</p>
+<h3 id="_3">加密回调<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h3>
+<p>私聊表单回调读 <code>messageJson.Encrypt</code>，URL-safe Base64 解码后 AES-128/192/256-ECB 解密、
+去 PKCS#7 padding，再解析 JSON，失败回退 XML；群 <code>text/plain</code> 回调走等价加密 JSON 路径。
+密钥、密文、padding、payload 非法都返回稳定响应，不暴露内容。</p>
+<h3 id="_4">去重与背压<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h3>
+<ul>
+<li>去重键优先用协议消息 ID，否则用稳定回退键。命中重复返回 <code>200 success</code> 且不重复分发。</li>
+<li>默认去重 TTL 5 分钟、容量 1000；卡片事件用 <code>card_id:EventId</code> 去重 10 分钟。</li>
+<li>handler 失败被隔离，已接受的回调仍返回 <code>200 success</code>。</li>
+<li>自定义 <code>Executor</code> 返回 <code>false</code>（拒绝受理）时返回 <code>503 dispatch unavailable</code>，且不消耗
+  去重键，让平台重试。</li>
+</ul>
+<h3 id="_5">注册<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h3>
+<p><code>client.Bot.Webhook.Register(ctx, registration)</code> 校验非 HTTPS 回调 URL 后才发 I/O，复用
+Client 的 token 与鉴权 transport，调 <code>POST /imRobot/updateReCallUrl</code>，body 为
+<code>{"recallUrl","token","encodingAesKey","receiveMsgState":1}</code>，并带
+<code>X-OP-ACCESS-CHANNEL: go_sdk</code>。注册会把平台回调切到 Webhook 模式；是否切回由应用 / 协调方
+负责，SDK 不自动恢复。</p>
+<h3 id="_6">响应码<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>状态 + body</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>200 success</code></td>
+<td>验签通过、正常分发、命中去重；卡片事件受理后（业务 handler 之前）也返回</td>
+</tr>
+<tr>
+<td><code>400 unsupported content type</code></td>
+<td>Content-Type 不是 <code>application/x-www-form-urlencoded</code> 或 <code>text/plain</code></td>
+</tr>
+<tr>
+<td><code>400 invalid form body</code> / <code>invalid messageJson</code> / <code>invalid message</code></td>
+<td>表单 / <code>messageJson</code> / XML 信封解析失败</td>
+</tr>
+<tr>
+<td><code>400 missing Encrypt field</code></td>
+<td><code>messageJson</code> / <code>message</code> 信封缺 <code>Encrypt</code> 字段</td>
+</tr>
+<tr>
+<td><code>400 missing echostr, messageJson or message</code></td>
+<td>表单三者均缺失</td>
+</tr>
+<tr>
+<td><code>400 empty content</code></td>
+<td><code>Encrypt</code> 为空，或群 <code>text/plain</code> body 为空</td>
+</tr>
+<tr>
+<td><code>403 Invalid signature</code></td>
+<td>challenge 验签失败：缺 token、时间戳无效 / 过期或签名不符</td>
+</tr>
+<tr>
+<td><code>413 payload too large</code></td>
+<td>原始 body 超过默认 20 MiB</td>
+</tr>
+<tr>
+<td><code>500 internal error</code></td>
+<td>传入空 ctx（框架适配层用法错误）</td>
+</tr>
+<tr>
+<td><code>500 encodingAESKey not configured</code></td>
+<td>未配置 AES key</td>
+</tr>
+<tr>
+<td><code>500 decryption failed</code></td>
+<td>AES key / 密文非法、解密 / padding / UTF-8 失败</td>
+</tr>
+<tr>
+<td><code>500 failed to parse message</code></td>
+<td>解密后明文 JSON 与 XML 均解析失败</td>
+</tr>
+<tr>
+<td><code>503 dispatch unavailable</code></td>
+<td>自定义 executor 拒绝受理或去重准入不可用，平台可重试</td>
+</tr>
+</tbody>
+</table>
+<h2 id="websocket">WebSocket 接收<a class="headerlink" href="#websocket" title="Permanent link">&para;</a></h2>
+<p>WebSocket 会话是带重连的长连接；<code>NewSession</code> 只组装并启动内部状态机、回调执行器与单一写
+goroutine，<code>Connect</code> 才执行两阶段连接。</p>
+<h3 id="_7">两阶段<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong>Phase 1 端点分配</strong>：<code>POST https://{gateway}/open/ws/endpoint</code>，body 携带原始
+   <code>app_key</code> / <code>app_secret</code>（该隔离路由要求原始 secret，是唯一例外）。成功要求 HTTP 200、
+   显式 <code>code == 0</code>、<code>data.url</code> 非空。gateway 优先级为 <code>SessionOptions.Gateway</code> →
+   <code>INFOFLOW_WS_GATEWAY</code> → <code>infoflow-open-gateway.baidu.com</code>。</li>
+<li><strong>Phase 2 连接</strong>：拨 <code>data.url</code>（ws / wss），可选只替换 host（<code>ConnectDomain</code> /
+   <code>INFOFLOW_WS_CONNECT_DOMAIN</code>），带 <code>X-Source</code>（默认 <code>go_sdk</code>，显式值规范化为
+   <code>{prefix}_go_sdk</code>），关闭压缩，提取 <code>connection_id</code>。</li>
+</ol>
+<p>Phase-1 可选 <code>client_config</code> 是<strong>唯一</strong>的服务端策略输入，秒数转为 Go duration：
+<code>reconnect_count</code>（<code>-1</code> 无限）、<code>reconnect_interval</code>、<code>reconnect_nonce</code>（最大抖动）、
+<code>ping_interval</code>。端点分配的 URL 是一次性凭据，<strong>不得持久化或打印</strong>；分配器对 3xx 一律
+拒绝且不重放敏感 POST。</p>
+<h3 id="protobuf-frame">protobuf Frame<a class="headerlink" href="#protobuf-frame" title="Permanent link">&para;</a></h3>
+<p>协议帧由 <code>proto/frame.proto</code> 定义，生成的 binding 已检入仓库（<code>bot/websocket/framepb</code>），
+不允许手写 wire 字节：</p>
+<div class="highlight"><pre><span></span><code><span class="kd">message</span><span class="w"> </span><span class="nc">Header</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="na">key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="na">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="kd">message</span><span class="w"> </span><span class="nc">Frame</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">seq_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">string</span><span class="w"> </span><span class="na">log_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">int32</span><span class="w">  </span><span class="kd">service</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">int32</span><span class="w">  </span><span class="na">method</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
+<span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">Header</span><span class="w"> </span><span class="na">headers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">bytes</span><span class="w">  </span><span class="na">payload</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>Method</code> 取值：<code>CONTROL=0</code>、<code>DATA=1</code>、<code>REQUEST=2</code>、<code>RESPONSE=3</code>。</li>
+<li><code>EncodeFrame</code> 确定性序列化；<code>DecodeFrame</code> 解码时保留 protobuf 未知字段（protocol-open）。</li>
+<li><code>EncodePayload</code> / <code>DecodePayload</code> 编解码开放 JSON，解码时大整数保留为 <code>json.Number</code>。</li>
+<li>公开值经防御性拷贝（<code>CloneFrame</code> / <code>Event.Payload()</code>）。</li>
+<li>应用侧用 <code>SendFrame</code>（protobuf frame，会拷贝）或 <code>SendData</code>（JSON 编码为 DATA frame，
+  <code>nil</code> 编码为 <code>{}</code>）发送；两者都必须已连接。</li>
+</ul>
+<h3 id="_8">心跳<a class="headerlink" href="#_8" title="Permanent link">&para;</a></h3>
+<ul>
+<li>打开后立即发一次业务 ping，并调度下一次。默认间隔 120 秒，可被 Phase-1
+  <code>ping_interval</code> 覆盖。</li>
+<li>ping 是 <code>CONTROL</code> frame，header <code>type=ping</code>，payload <code>{}</code>。</li>
+<li>对端 <code>CONTROL</code> pong 分发为生命周期路由 <code>heartbeat</code>，<strong>不改动会话策略</strong>。</li>
+</ul>
+<h3 id="_9">重连<a class="headerlink" href="#_9" title="Permanent link">&para;</a></h3>
+<p>被动关闭、传输错误、接收溢出 / 失败、心跳失败、以及任何实际写入 I/O 失败都会进入<strong>至多
+一个</strong>重连循环；每次尝试递增 generation 并分配一个全新的一次性端点，旧 generation 事件
+不能影响新状态，迟到的旧 transport 会被关闭。</p>
+<ul>
+<li>本地默认：间隔 120 秒 + 0 抖动 + 无限次；可被 Phase-1 <code>reconnect_count</code> /
+  <code>reconnect_interval</code> / <code>reconnect_nonce</code> 覆盖，抖动 clamp 到 <code>[0, nonce]</code>，可注入以做
+  确定性测试。</li>
+<li>会话状态：<code>disconnected</code> → <code>connecting</code> → <code>connected</code>，失败进入 <code>reconnecting</code>；
+  手动 <code>Disconnect</code> 取消心跳 / 注册 / 重连定时器与在途尝试、关闭当前 transport、作废
+  generation 并阻止重连；之后显式 <code>Connect</code> 重新开始连接并恢复自动重连。</li>
+</ul>
+<h3 id="ack">ACK<a class="headerlink" href="#ack" title="Permanent link">&para;</a></h3>
+<p>收到 DATA 帧时先预留回调容量，受理成功才具备 ACK 资格；受理被拒（回调队列满）则<strong>不
+ACK</strong>。受理成功后，<code>AutoAck</code>（默认 true）会在 handler 完成前<strong>立即</strong>排队 ACK，不等待
+handler 返回。ACK 是 DATA frame，header <code>type=event_ack</code>，payload 为
+<code>{"ackSeqId":&lt;入站 seq_id&gt;,"code":0,"message":"ok"}</code>，<code>log_id</code> 拷贝入站值，<code>seq_id</code> 使用
+新的出站序号。断开或显式关闭 <code>AutoAck</code> 的会话不 ACK。</p>
+<h3 id="_10">自动注册<a class="headerlink" href="#_10" title="Permanent link">&para;</a></h3>
+<p><code>AutoRegister</code> 默认开启：首次连接成功后延迟（默认 1 秒）提交一次注册，随机 32 位小写十六
+进制 token，body 为 <code>{"enWebSocket":1,"receiveMsgState":1,"token":"&lt;32 位小写 hex&gt;"}</code>。
+整个 Session 最多提交一次（含重连与后续显式 <code>Connect</code>），失败可观测但不重试、不断连。
+需要先恢复旧回调模式再注册时，关闭 <code>AutoRegister</code>，显式调用
+<code>client.Bot.WebSocket.Register(ctx, token)</code> 同步完成注册再开始恢复。</p>
+<p><code>AutoAck</code> 与 <code>AutoRegister</code> 都是指针布尔：nil 表示默认 true，指向 false 保持 false。</p>
+<h2 id="_11">安全与边界<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
+<ul>
+<li>凭据、app/access token、Authorization、端点 URL / query、回调 token / AES key、header、
+  请求 / 响应 body、原始帧、解密 payload、消息内容、目标、底层 error 字符串都<strong>不进入</strong>
+  诊断记录或错误回调。</li>
+<li>L1 调用不产生任何日志 / 遥测；实时诊断（<code>Config.Realtime</code> 的 Observer / Diagnostics /
+  OnError）是 opt-in、结构化、闭合 schema、已脱敏的，无默认输出。</li>
+<li><code>OnError</code> / Observer 可能并发调用，实现需并发安全、快速返回；SDK 会隔离回调 panic。</li>
+<li>非幂等消息发送、动态卡发送 / 更新 / ACK 都不自动重试；WebSocket 重连是会话状态机的
+  长连接重连，与 HTTP 请求重试无关。</li>
+</ul>
+<h2 id="troubleshooting">排障<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>现象</th>
+<th>优先检查</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>注册了 handler 收不到事件</td>
+<td>事件名是否匹配路由矩阵；Webhook 是否把原始 body 交给 <code>Handle</code>；WebSocket 是否 <code>Connect</code> 且 <code>WaitRegistration</code> 成功</td>
+</tr>
+<tr>
+<td>WebSocket 握手失败</td>
+<td><code>Gateway</code> / <code>ConnectDomain</code> 是否误带 scheme / 路径 / query；二者只接受 <code>domain</code> 或 <code>domain:port</code></td>
+</tr>
+<tr>
+<td>WebSocket 连上但无事件</td>
+<td>自动注册是否成功；事件名是否匹配；代理 / 自定义 CA 是否经 <code>SessionOptions.HTTPClient</code> 注入</td>
+</tr>
+<tr>
+<td>端点分配失败</td>
+<td><code>EndpointError.Category</code>（<code>http</code> / <code>timeout</code> / <code>http_status</code> / <code>business</code> / <code>missing_url</code> / <code>malformed_*</code>）；核对 app key/secret 与 gateway</td>
+</tr>
+<tr>
+<td>Webhook 返回 400 / 403</td>
+<td>400 按响应 body 定位（见「响应码」表）；403 是 challenge 验签失败，核对 <code>CheckToken</code> 与时间戳窗口</td>
+</tr>
+<tr>
+<td>Webhook 返回 413</td>
+<td>原始 body 超过默认 20 MiB，调 <code>MaxBodySize</code> 或检查回调内容</td>
+</tr>
+<tr>
+<td>Webhook 返回 503</td>
+<td>自定义 executor 拒绝受理；平台会重试，业务侧按背压处理</td>
+</tr>
+<tr>
+<td>会话卡在 <code>reconnecting</code></td>
+<td>属正常重连；<code>Disconnect</code> 后手动 <code>Connect</code> 恢复；观察 <code>error</code> 生命周期路由的闭合 category</td>
+</tr>
+<tr>
+<td>消息发送超时后想重试</td>
+<td>不要直接重试非幂等发送，先确认第一次是否已生效</td>
+</tr>
+</tbody>
+</table>
+<p>相关配置默认值（gateway、两阶段、队列容量、心跳 / 重连间隔、webhook 验签 / 去重阈值）见
+<a href="../configuration/">配置参考</a>。API 级的逐方法说明见 <a href="../API_REFERENCE/">API 参考</a>「Bot
+Events / Bot Webhook / Bot WebSocket」。行为契约见仓库根目录 <code>CONTRACT.md</code>，运行时结构见
+<code>ARCHITECTURE.md</code>，实时事件矩阵见 <code>spec/realtime.md</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  回到页面顶部
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.highlight", "search.suggest"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "\u5df2\u590d\u5236", "clipboard.copy": "\u590d\u5236", "search.result.more.one": "\u5728\u8be5\u9875\u4e0a\u8fd8\u6709 1 \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.more.other": "\u5728\u8be5\u9875\u4e0a\u8fd8\u6709 # \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.none": "\u6ca1\u6709\u627e\u5230\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.one": "\u627e\u5230 1 \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.other": "# \u4e2a\u7b26\u5408\u6761\u4ef6\u7684\u7ed3\u679c", "search.result.placeholder": "\u952e\u5165\u4ee5\u5f00\u59cb\u641c\u7d22", "search.result.term.missing": "\u7f3a\u5c11", "select.version": "\u9009\u62e9\u5f53\u524d\u7248\u672c"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
