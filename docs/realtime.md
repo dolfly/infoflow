@@ -5,11 +5,11 @@
 重连 / ACK 机制，以及若干与官方文档不一致的独有行为。官方没有这些能力的等价文档，本文
 就是本仓库对这些行为的唯一说明。
 
-阅读顺序建议：先按[快速开始](#快速开始)跑通一种接收模式，再按需读
-[事件路由](#事件路由与内容分发)、[Webhook 接收](#webhook-接收)或
-[WebSocket 接收](#websocket-接收)，出问题时看[排障](#排障)。
+阅读顺序建议：先按[快速开始](#quickstart)跑通一种接收模式，再按需读
+[事件路由](#routing)、[Webhook 接收](#webhook)或
+[WebSocket 接收](#websocket)，出问题时看[排障](#troubleshooting)。
 
-## 快速开始
+## 快速开始 {#quickstart}
 
 事件接收统一通过 `client.Bot.Events` 注册 handler，Webhook 与 WebSocket 两种模式共用同一
 个 dispatcher。handler 签名为 `func(context.Context, events.Event) error`；`Event` 只暴露
@@ -67,7 +67,7 @@ if err != nil {
 两种模式的构造（`NewSession` / `NewReceiver`）都只做本地校验，不发起网络请求；真正联网
 发生在 `Connect`（WebSocket）与 `Handle`（Webhook）。
 
-## 事件路由与内容分发
+## 事件路由与内容分发 {#routing}
 
 ### 双身份澄清
 
@@ -116,7 +116,7 @@ dispatcher 对协议开放的 payload 做归一化分类，按固定顺序匹配
 
 动态卡事件的发送 / 更新 / 回执见 [AI 动态卡](dynamic-card.md)。
 
-## Webhook 接收
+## Webhook 接收 {#webhook}
 
 `receiver.Handle` 接收框架无关的 `webhook.Request`（method / query / headers / 原始 body
 字节），返回 `Response{Status, Body}`，由框架适配器写回。SDK 不依赖任何 HTTP 框架。
@@ -151,16 +151,23 @@ Client 的 token 与鉴权 transport，调 `POST /imRobot/updateReCallUrl`，bod
 
 ### 响应码
 
-| 状态 | 含义 |
+| 状态 + body | 含义 |
 |-|-|
-| `200 success` | 校验通过、正常分发或已去重 |
-| `400 unsupported content type` | 未用框架解析前的原始 body / header |
-| `403` | 验签失败、时间戳无效 / 过期 |
-| `413` | 原始 body 超过默认 20 MiB |
-| `500 internal error` | AES key 未配置、解密失败、JSON/XML 解析失败等 |
-| `503 dispatch unavailable` | 自定义 executor 拒绝受理，平台可重试 |
+| `200 success` | 验签通过、正常分发、命中去重；卡片事件受理后（业务 handler 之前）也返回 |
+| `400 unsupported content type` | Content-Type 不是 `application/x-www-form-urlencoded` 或 `text/plain` |
+| `400 invalid form body` / `invalid messageJson` / `invalid message` | 表单 / `messageJson` / XML 信封解析失败 |
+| `400 missing Encrypt field` | `messageJson` / `message` 信封缺 `Encrypt` 字段 |
+| `400 missing echostr, messageJson or message` | 表单三者均缺失 |
+| `400 empty content` | `Encrypt` 为空，或群 `text/plain` body 为空 |
+| `403 Invalid signature` | challenge 验签失败：缺 token、时间戳无效 / 过期或签名不符 |
+| `413 payload too large` | 原始 body 超过默认 20 MiB |
+| `500 internal error` | 传入空 ctx（框架适配层用法错误） |
+| `500 encodingAESKey not configured` | 未配置 AES key |
+| `500 decryption failed` | AES key / 密文非法、解密 / padding / UTF-8 失败 |
+| `500 failed to parse message` | 解密后明文 JSON 与 XML 均解析失败 |
+| `503 dispatch unavailable` | 自定义 executor 拒绝受理或去重准入不可用，平台可重试 |
 
-## WebSocket 接收
+## WebSocket 接收 {#websocket}
 
 WebSocket 会话是带重连的长连接；`NewSession` 只组装并启动内部状态机、回调执行器与单一写
 goroutine，`Connect` 才执行两阶段连接。
@@ -253,7 +260,7 @@ handler 返回。ACK 是 DATA frame，header `type=event_ack`，payload 为
 - 非幂等消息发送、动态卡发送 / 更新 / ACK 都不自动重试；WebSocket 重连是会话状态机的
   长连接重连，与 HTTP 请求重试无关。
 
-## 排障
+## 排障 {#troubleshooting}
 
 | 现象 | 优先检查 |
 |-|-|
@@ -261,7 +268,7 @@ handler 返回。ACK 是 DATA frame，header `type=event_ack`，payload 为
 | WebSocket 握手失败 | `Gateway` / `ConnectDomain` 是否误带 scheme / 路径 / query；二者只接受 `domain` 或 `domain:port` |
 | WebSocket 连上但无事件 | 自动注册是否成功；事件名是否匹配；代理 / 自定义 CA 是否经 `SessionOptions.HTTPClient` 注入 |
 | 端点分配失败 | `EndpointError.Category`（`http` / `timeout` / `http_status` / `business` / `missing_url` / `malformed_*`）；核对 app key/secret 与 gateway |
-| Webhook 返回 400 / 403 | 400 用框架解析前的原始字节；403 核对 `CheckToken` 与 43 字符 `EncodingAESKey` 及时间戳窗口 |
+| Webhook 返回 400 / 403 | 400 按响应 body 定位（见「响应码」表）；403 是 challenge 验签失败，核对 `CheckToken` 与时间戳窗口 |
 | Webhook 返回 413 | 原始 body 超过默认 20 MiB，调 `MaxBodySize` 或检查回调内容 |
 | Webhook 返回 503 | 自定义 executor 拒绝受理；平台会重试，业务侧按背压处理 |
 | 会话卡在 `reconnecting` | 属正常重连；`Disconnect` 后手动 `Connect` 恢复；观察 `error` 生命周期路由的闭合 category |
