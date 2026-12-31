@@ -25,6 +25,9 @@
 
 ## 事件接收
 
+实时接收（Webhook / WebSocket）、事件路由与内容分发、protobuf Frame 与心跳 / 重连 / ACK
+的协议和排障见 [实时能力](realtime.md)。
+
 - **Webhook**：`client.Bot.Webhook.NewReceiver` 创建 receiver，把框架解析前的原始请求体
   交给 `receiver.Handle`。适合已有 HTTP 服务的场景。
 - **WebSocket**：`client.Bot.WebSocket.NewSession` 只组装会话，
